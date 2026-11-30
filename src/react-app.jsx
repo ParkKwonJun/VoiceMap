@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import api from './services/api.js';
 import useVoiceSpeech from './hooks/useSpeech.js';
 import useAccessibilityScan from './hooks/useAccessibilityScan.js';
@@ -70,14 +70,16 @@ function Header({ title, onBack, onScan, scanning }) {
   return (
     <div className="settings-header">
       <button type="button" className="back-btn" onClick={onBack} aria-label="뒤로">‹</button>
-      <div className="settings-title">{title}</div>
+      <h1 className="settings-title">{title}</h1>
       <button type="button" className="link-btn" data-scan-ignore onClick={onScan}>{scanning ? '읽기 중지' : '화면 읽기'}</button>
     </div>
   );
 }
 
-function Field({ label, ...props }) {
-  return <div className="input-group"><label>{label}</label><input {...props} /></div>;
+function Field({ label, id, ...props }) {
+  const generatedId = useId();
+  const inputId = id || generatedId;
+  return <div className="input-group"><label htmlFor={inputId}>{label}</label><input id={inputId} {...props} /></div>;
 }
 
 function SignupScreen({ identity, onAuthenticated, onGuardian, speech, startupError }) {
@@ -182,7 +184,7 @@ function HomePage({ user, onNavigate, onVoice, onHelp, onSOS, voice, startupErro
         <button className="menu-btn" onClick={() => onNavigate('menu')} aria-label="메뉴 열기">☰</button>
         <button className="profile-btn" onClick={() => onNavigate('profile')} aria-label="프로필">♙</button>
       </div>
-      <div className="home-greeting">{user.name ? `${user.name}님, 안녕하세요!` : '안녕하세요!'}</div>
+      <h1 className="home-greeting">{user.name ? `${user.name}님, 안녕하세요!` : '안녕하세요!'}</h1>
       <div className="home-sub">어디로 안내해 드릴까요?</div>
       <div className="voice-status" aria-live="polite">{startupError || (voice.listening ? '듣고 있어요...' : voice.speechError || ' ')}</div>
       <div className="voice-btn-wrap">
@@ -195,9 +197,9 @@ function HomePage({ user, onNavigate, onVoice, onHelp, onSOS, voice, startupErro
         <button className="quick-btn" onClick={() => onNavigate('family')}>♧ 가족</button>
         <button className="quick-btn quick-sos" onClick={onSOS}>☎ SOS</button>
       </div>
-      <button type="button" className="home-donation" onClick={onDonation} aria-label={`지금까지 ${donationAmount.toLocaleString()}원 후원`}>
+      <button type="button" className="home-donation" onClick={onDonation} aria-label={`데모 후원 내역 ${donationAmount.toLocaleString()}원`}>
         <div className="donation-art" aria-hidden="true">♡　⌁　⌁　♡</div>
-        <div className="donation-text"><div className="donation-title">소리길이 이 정도로 후원했어요!</div><div className="donation-amount">₩{donationAmount.toLocaleString()}</div></div>
+        <div className="donation-text"><div className="donation-title">데모 후원 누적 금액</div><div className="donation-amount">₩{donationAmount.toLocaleString()}</div></div>
         <div className="donation-more">후원 내역 보기 ›</div>
       </button>
       <button type="button" className="help-request-btn" onClick={onHelp}>도움 요청</button>
@@ -233,6 +235,7 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
   const searchMarkerRef = useRef(null);
   const routeLayersRef = useRef([]);
   const routePointsRef = useRef([]);
+  const routeRequestGenerationRef = useRef(0);
   const destRef = useRef(null);
   const navigationWatchRef = useRef(null);
   const guidanceTimerRef = useRef(null);
@@ -289,6 +292,7 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
     const resize = () => map.invalidateSize();
     const resizeTimer = window.setTimeout(resize, 150);
     return () => {
+      routeRequestGenerationRef.current += 1;
       window.clearTimeout(resizeTimer);
       if (tripleRef.current.timer) window.clearTimeout(tripleRef.current.timer);
       map.remove();
@@ -396,6 +400,7 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
   async function search(value) {
     const searchTerm = String(value || query).trim();
     if (!searchTerm || !mapRef.current) return;
+    routeRequestGenerationRef.current += 1;
     setBusy(true);
     if (navigation) stopNavigation(false);
     else onNavigationState(false);
@@ -433,34 +438,24 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
     const dest = place || destination;
     if (!dest) return;
     if (!location) {
+      if (navigationActive) stopNavigation(false);
       setMapStatus('현재 위치를 확인할 수 없습니다. 위치 권한을 허용해주세요.');
       speech.speak('현재 위치를 확인할 수 없습니다. 위치 접근을 허용해주세요.');
       return;
     }
+    const requestGeneration = ++routeRequestGenerationRef.current;
     setBusy(true);
     setMapStatus('경로를 계산하고 있습니다...');
     destRef.current = dest;
     try {
-      const straightDistance = mapTools.distance(location.lat, location.lng, dest.lat, dest.lng);
-      if (straightDistance > 1500) {
-        const completedTransit = await calculateTransitRoute(dest, straightDistance);
-        if (completedTransit) return;
-      }
       let route = null;
       try { route = await mapTools.getRoute(location, dest, 'foot'); } catch { route = null; }
+      if (requestGeneration !== routeRequestGenerationRef.current) return;
       if (!route) {
-        const meters = mapTools.distance(location.lat, location.lng, dest.lat, dest.lng);
-        const line = [[location.lat, location.lng], [dest.lat, dest.lng]];
-        routePointsRef.current = densifyRoutePoints(line);
-        clearLayers();
-        const polyline = window.L.polyline(line, { color: '#6366f1', weight: 5, dashArray: '10,10' }).addTo(mapRef.current);
-        routeLayersRef.current.push(polyline);
-        mapRef.current.fitBounds(polyline.getBounds(), { padding: [50, 80] });
-        activateNavigation({ destination: dest, distance: meters, duration: meters / 1.2, steps: [{ instruction: `${dest.name} 방향으로 직진하세요. 약 ${mapTools.formatDistance(meters)} 남았습니다.`, distance: meters, loc: [dest.lng, dest.lat] }] });
-        setMapStatus('직선 경로로 안내 중입니다.');
-        speech.speak(`도보 경로를 찾지 못해 ${dest.name} 방향으로 직선 안내를 시작합니다. ${mapTools.formatDistance(meters)} 거리입니다.`);
-        onNotify('depart', dest.name, location);
-        onSaveRoute(dest, meters, meters / 1.2);
+        const message = '도보 경로를 확인할 수 없어 안내를 시작하지 않았습니다.';
+        if (navigationActive) stopNavigation(false);
+        setMapStatus(message);
+        await speech.speak(message);
         return;
       }
       const steps = route.legs.flatMap((leg) => leg.steps || []).map((step) => ({
@@ -479,64 +474,16 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
       onNotify('depart', dest.name, location);
       onSaveRoute(dest, route.distance, route.duration);
       await speech.speak(`${dest.name}까지 ${mapTools.formatDistance(route.distance)}, 약 ${mapTools.formatTime(route.duration)} 걸립니다.`);
-      if (steps[0]) speech.speak(steps[0].instruction);
+      if (requestGeneration !== routeRequestGenerationRef.current) return;
+      if (steps[0]) await speech.speak(steps[0].instruction);
     } catch (error) {
-      setMapStatus(error.message);
-      speech.speak(error.message);
+      if (requestGeneration === routeRequestGenerationRef.current) {
+        if (navigationActive) stopNavigation(false);
+        setMapStatus(error.message);
+        speech.speak(error.message);
+      }
     } finally {
-      setBusy(false);
-    }
-  }
-
-  async function calculateTransitRoute(dest, straightDistance) {
-    const findStops = async (point) => {
-      const params = new URLSearchParams({
-        format: 'json', q: 'bus stop', limit: '5', 'accept-language': 'ko',
-        viewbox: `${point.lng - .01},${point.lat + .01},${point.lng + .01},${point.lat - .01}`, bounded: '1',
-      });
-      const response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`);
-      if (!response.ok) return [];
-      return response.json();
-    };
-    try {
-      setMapStatus('대중교통 경로를 찾고 있습니다...');
-      await speech.speak(`${dest.name}까지 약 ${mapTools.formatDistance(straightDistance)}입니다. 대중교통 경로를 찾고 있습니다.`);
-      const [originStops, destinationStops] = await Promise.all([findStops(location), findStops(dest)]);
-      if (!originStops.length || !destinationStops.length) return false;
-      const nearest = (stops, point) => stops.sort((a, b) => mapTools.distance(point.lat, point.lng, Number(a.lat), Number(a.lon)) - mapTools.distance(point.lat, point.lng, Number(b.lat), Number(b.lon)))[0];
-      const fromStop = nearest(originStops, location);
-      const toStop = nearest(destinationStops, dest);
-      const start = { lat: Number(fromStop.lat), lng: Number(fromStop.lon) };
-      const end = { lat: Number(toStop.lat), lng: Number(toStop.lon) };
-      const legs = await Promise.all([
-        mapTools.getRoute(location, start, 'foot').catch(() => null),
-        mapTools.getRoute(start, end, 'driving').catch(() => null),
-        mapTools.getRoute(end, dest, 'foot').catch(() => null),
-      ]);
-      if (!legs[0] || !legs[1] || !legs[2]) return false;
-      const steps = [
-        { instruction: `${fromStop.display_name.split(',')[0]} 정류장까지 ${mapTools.formatDistance(legs[0].distance)} 걸어가세요.`, distance: legs[0].distance, loc: [Number(fromStop.lon), Number(fromStop.lat)] },
-        { instruction: `${fromStop.display_name.split(',')[0]}에서 버스를 타고 ${toStop.display_name.split(',')[0]} 정류장에서 내리세요.`, distance: legs[1].distance, loc: [Number(toStop.lon), Number(toStop.lat)] },
-        { instruction: `${toStop.display_name.split(',')[0]}에서 ${dest.name}까지 ${mapTools.formatDistance(legs[2].distance)} 걸어가세요.`, distance: legs[2].distance, loc: [dest.lng, dest.lat] },
-      ];
-      const coords = legs.flatMap((leg) => leg.geometry.coordinates.map(([lng, lat]) => [lat, lng]));
-      routePointsRef.current = densifyRoutePoints(coords);
-      clearLayers();
-      const polyline = window.L.polyline(coords, { color: '#3b82f6', weight: 5, opacity: .85 }).addTo(mapRef.current);
-      routeLayersRef.current.push(polyline);
-      [fromStop, toStop].forEach((stop) => routeLayersRef.current.push(window.L.marker([Number(stop.lat), Number(stop.lon)]).addTo(mapRef.current)));
-      mapRef.current.fitBounds(polyline.getBounds(), { padding: [50, 80] });
-      const totalDistance = legs.reduce((sum, leg) => sum + leg.distance, 0);
-      const totalDuration = legs.reduce((sum, leg) => sum + leg.duration, 0);
-      activateNavigation({ destination: dest, distance: totalDistance, duration: totalDuration, steps });
-      setMapStatus('도보와 버스를 포함한 대중교통 경로 안내 중입니다.');
-      onNotify('depart', dest.name, location);
-      onSaveRoute(dest, totalDistance, totalDuration);
-      await speech.speak(steps[0].instruction);
-      return true;
-    } catch (error) {
-      console.warn('대중교통 경로를 찾지 못했습니다. 도보 경로로 전환합니다.', error);
-      return false;
+      if (requestGeneration === routeRequestGenerationRef.current) setBusy(false);
     }
   }
 
@@ -622,8 +569,10 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
 
   function stopNavigation(notifyArrival = true) {
     const previous = destRef.current;
+    routeRequestGenerationRef.current += 1;
     navigationGenerationRef.current += 1;
     reroutingRef.current = false;
+    speech.cancel();
     if (navigationWatchRef.current !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(navigationWatchRef.current);
       navigationWatchRef.current = null;
@@ -639,6 +588,7 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
     offRouteSinceRef.current = null;
     preannouncedStepRef.current.clear();
     clearLayers();
+    setBusy(false);
     setMapStatus('길 안내가 종료되었습니다.');
     if (notifyArrival && previous) onNotify('arrive', previous.name, location);
   }
@@ -709,9 +659,9 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
           <button className="map-fab" onClick={() => mapRef.current?.zoomOut()} aria-label="축소">−</button>
         </div>
         {results.length > 0 && !navigation && (
-          <div className="map-results" aria-label="검색 결과">
+          <div className="map-results" role="region" aria-label="검색 결과" aria-live="polite">
             {results.map((item, index) => <div key={`${item.name}-${index}`} className="map-result">
-              <button type="button" className="map-result-select" onClick={() => {
+              <button type="button" className="map-result-select" disabled={busy} onClick={() => {
                 setDestination(item);
                 destRef.current = item;
                 mapRef.current?.setView([item.lat, item.lng], 16);
@@ -721,7 +671,7 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
               }}>
                 <strong>{item.name}</strong><span>{item.distance == null ? item.address : `약 ${mapTools.formatDistance(item.distance)}`}</span>
               </button>
-              <button type="button" className="map-result-action" onClick={() => { setDestination(item); calculateRoute(item); }}>안내 시작</button>
+              <button type="button" className="map-result-action" disabled={busy} onClick={() => { setDestination(item); calculateRoute(item); }}>안내 시작</button>
             </div>)}
           </div>
         )}
@@ -730,8 +680,8 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
             <div className="nav-panel-header"><div className="nav-dest">{navigation.destination.name}</div><button className="nav-close" onClick={stopNavigation} aria-label="안내 종료">×</button></div>
             <div className="nav-stats"><div className="nav-stat"><div className="nav-stat-label">남은 거리</div><div className="nav-stat-value">{mapTools.formatDistance(location ? mapTools.distance(location.lat, location.lng, navigation.destination.lat, navigation.destination.lng) : navigation.distance)}</div></div><div className="nav-stat"><div className="nav-stat-label">예상 시간</div><div className="nav-stat-value">{mapTools.formatTime(navigation.duration)}</div></div></div>
             <div className="nav-instruction"><span aria-hidden="true">↗</span><div className="nav-step-text" aria-live="polite">{step?.instruction || '경로를 따라 이동하세요.'}</div><button type="button" className="link-btn" onClick={() => speech.speak(step?.instruction || '경로를 따라 이동하세요.')}>다시 듣기</button></div>
-            <div className="nav-bottom-row"><div className="nav-safety">점자블록 경로 우선 안내 중</div><button className="nav-save-btn" onClick={() => onSavePlace(navigation.destination)}>☆ 즐겨찾기</button></div>
-            <div className="nav-hint">화면을 세 번 터치하면 AI 도우미를 호출합니다</div>
+            <div className="nav-bottom-row"><div className="nav-safety">일반 도보 경로입니다. 주변 보행 환경을 확인해주세요.</div><button className="nav-save-btn" onClick={() => onSavePlace(navigation.destination)}>☆ 즐겨찾기</button></div>
+            <div className="nav-hint">화면을 세 번 터치하거나 아래 도움 요청 버튼을 눌러주세요</div>
             {navigation.steps.length > 1 && <div className="nav-bottom-row"><button className="link-btn" onClick={() => { const previous = Math.max(0, stepIndexRef.current - 1); stepIndexRef.current = previous; setStepIndex(previous); }}>이전 안내</button><button className="link-btn" onClick={() => { const next = Math.min(stepIndexRef.current + 1, navigation.steps.length - 1); stepIndexRef.current = next; setStepIndex(next); speech.speak(navigation.steps[next].instruction); }}>다음 안내</button></div>}
           </div>
         )}
@@ -741,14 +691,13 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
   );
 }
 
-function FamilyPage({ user, location, battery, notifications, onNotifications, onShareLocation, onSOS, onBack, onScan, scanning, speech }) {
+function FamilyPage({ user, location, battery, notifications, onNotifications, onSOS, onBack, onScan, scanning, speech }) {
   const [groups, setGroups] = useState([]);
   const [locations, setLocations] = useState([]);
   const [inviteCode, setInviteCode] = useState('');
   const [groupName, setGroupName] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
-  const holdRef = useRef(null);
 
   const load = useCallback(async () => {
     try {
@@ -795,9 +744,6 @@ function FamilyPage({ user, location, battery, notifications, onNotifications, o
     await onNotifications();
     speech.speak('가족 위치와 알림을 새로고침했습니다.');
   }
-  const beginHold = () => { holdRef.current = window.setTimeout(onSOS, 2000); };
-  const cancelHold = () => { if (holdRef.current) window.clearTimeout(holdRef.current); holdRef.current = null; };
-
   return (
     <section className="screen active" id="familyScreen">
       <Header title="가족 연동" onBack={onBack} onScan={onScan} scanning={scanning} />
@@ -813,8 +759,8 @@ function FamilyPage({ user, location, battery, notifications, onNotifications, o
         </div>
         <div className="family-section">
           <div className="family-section-title">SOS 긴급 호출</div>
-          <button className="sos-btn" onPointerDown={beginHold} onPointerUp={cancelHold} onPointerLeave={cancelHold} onContextMenu={(event) => event.preventDefault()} aria-label="2초간 눌러 긴급 호출">☎　2초간 꾹 누르면 긴급 호출</button>
-          <div className="sos-hint">가족 모두에게 현재 위치와 함께 긴급 알림이 전송됩니다</div>
+          <button className="sos-btn" onClick={onSOS} aria-label="긴급 호출">☎　긴급 호출</button>
+          <div className="sos-hint">누르면 확인 창이 열립니다. 확인 후 가족에게 현재 위치와 함께 알립니다.</div>
         </div>
         <div className="family-section">
           <div className="family-section-title">가족 그룹</div>
@@ -901,20 +847,20 @@ function ProfilePage({ user, onUpdate, onBack, speech, onNavigate, onSetTarget, 
       <div className="profile-top"><div className="profile-avatar">{name.charAt(0).toUpperCase() || '?'}</div><div className="profile-hello">{name}님</div><div className="profile-email-label">{email}</div></div>
       {message && <div className="ai-bubble" role="status">{message}</div>}
       <div className="settings-section"><div className="settings-section-title">내 정보</div><div className="settings-card">
-        <div className="settings-row"><div style={{ flex: 1 }}><div className="settings-row-label">이름</div><input className="profile-input" value={name} onChange={(e) => setName(e.target.value)} /></div></div>
-        <div className="settings-row"><div style={{ flex: 1 }}><div className="settings-row-label">이메일</div><input className="profile-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div></div>
+        <div className="settings-row"><div style={{ flex: 1 }}><label className="settings-row-label" htmlFor="profileName">이름</label><input id="profileName" className="profile-input" value={name} onChange={(e) => setName(e.target.value)} /></div></div>
+        <div className="settings-row"><div style={{ flex: 1 }}><label className="settings-row-label" htmlFor="profileEmail">이메일</label><input id="profileEmail" className="profile-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div></div>
         <div className="settings-row"><button className="btn-primary" onClick={save}>저장</button></div>
       </div></div>
       {!user.isGuest && <div className="settings-section"><div className="settings-section-title">비밀번호 변경</div><div className="settings-card">
-        <div className="settings-row"><div style={{ flex: 1 }}><div className="settings-row-label">현재 비밀번호</div><input className="profile-input" type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></div></div>
-        <div className="settings-row"><div style={{ flex: 1 }}><div className="settings-row-label">새 비밀번호</div><input className="profile-input" type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></div></div>
+        <div className="settings-row"><div style={{ flex: 1 }}><label className="settings-row-label" htmlFor="currentPassword">현재 비밀번호</label><input id="currentPassword" className="profile-input" type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></div></div>
+        <div className="settings-row"><div style={{ flex: 1 }}><label className="settings-row-label" htmlFor="newPassword">새 비밀번호</label><input id="newPassword" className="profile-input" type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></div></div>
         <div className="settings-row"><button className="btn-primary" onClick={changePassword}>비밀번호 변경</button></div>
       </div></div>}
       <div className="settings-section"><div className="settings-section-title">즐겨찾기 장소</div><div className="settings-card">
-        {places.length ? places.map((place) => <div className="profile-place-card" key={place.id} onClick={() => navigateTo(place)}><div><div className="profile-place-name">{place.icon === 'home' ? '🏠' : place.icon === 'work' ? '🏢' : '⭐'} {place.name}</div><div className="profile-place-addr">{place.address}</div></div><button className="profile-place-del" aria-label="즐겨찾기 삭제" onClick={(event) => { event.stopPropagation(); removePlace(place); }}>삭제</button></div>) : <div className="family-empty">저장된 장소가 없습니다</div>}
+        {places.length ? places.map((place) => <div className="profile-place-card" key={place.id}><button type="button" className="profile-card-main" aria-label={`${place.name}로 안내 시작`} onClick={() => navigateTo(place)}><span className="profile-place-name">{place.icon === 'home' ? '🏠' : place.icon === 'work' ? '🏢' : '⭐'} {place.name}</span><span className="profile-place-addr">{place.address}</span></button><button type="button" className="profile-place-del" aria-label={`${place.name} 즐겨찾기 삭제`} onClick={() => removePlace(place)}>삭제</button></div>) : <div className="family-empty">저장된 장소가 없습니다</div>}
       </div></div>
       <div className="settings-section"><div className="settings-section-title">최근 경로</div><div className="settings-card">
-        {routes.length ? routes.slice(0, 10).map((route) => <div className="profile-route-card" key={route.id} onClick={() => navigateTo(route)}><div><div className="profile-route-dest">{route.dest_name}</div><div className="profile-route-info">{route.distance ? mapTools.formatDistance(route.distance) : ''} {route.duration ? `· ${mapTools.formatTime(route.duration)}` : ''}</div></div><button className="profile-route-nav" aria-label="경로 다시 안내">안내</button></div>) : <div className="family-empty">경로 기록이 없습니다</div>}
+        {routes.length ? routes.slice(0, 10).map((route) => <div className="profile-route-card" key={route.id}><button type="button" className="profile-card-main" aria-label={`${route.dest_name} 경로 다시 안내`} onClick={() => navigateTo(route)}><span className="profile-route-dest">{route.dest_name}</span><span className="profile-route-info">{route.distance ? mapTools.formatDistance(route.distance) : ''} {route.duration ? `· ${mapTools.formatTime(route.duration)}` : ''}</span></button><button type="button" className="profile-route-nav" aria-label={`${route.dest_name} 경로 다시 안내`} onClick={() => navigateTo(route)}>안내</button></div>) : <div className="family-empty">경로 기록이 없습니다</div>}
       </div></div>
     </section>
   );
@@ -922,18 +868,17 @@ function ProfilePage({ user, onUpdate, onBack, speech, onNavigate, onSetTarget, 
 
 function SettingsPage({ onBack, settings, setSettings, onLogout, locationSharing, onLocationSharing, onScan, scanning }) {
   const toggles = [
-    ['voiceEnabled', '음성 안내', '음성 안내를 켜거나 끕니다.'],
     ['notificationsEnabled', '알림', '앱 알림을 새로고침하고 확인합니다.'],
     ['periodicCheckIn', '50초마다 주기적 말걸기', '기본값은 꺼짐이며, 켜면 홈과 지도에서 음성으로 확인합니다.'],
-    ['locationSharing', '위치 공유', '가족에게 현재 위치를 공유합니다.'],
+    ['locationSharing', '가족 위치 공유', '직접 켠 경우에만 가족에게 현재 위치를 전송합니다.'],
   ];
   return (
     <section className="screen active" id="settingsScreen">
       <Header title="설정" onBack={onBack} onScan={onScan} scanning={scanning} />
-      <div className="settings-section"><div className="settings-section-title">음성 및 접근성</div><div className="settings-card">
+      <div className="settings-section"><div className="settings-section-title">알림 및 접근성</div><div className="settings-card">
         {toggles.map(([key, title, description]) => <div className="settings-row" key={key}><div><div className="settings-row-label">{title}</div><div className="settings-row-desc">{description}</div></div><button type="button" className={`toggle ${(key === 'locationSharing' ? locationSharing : settings[key]) ? 'on' : ''}`} aria-label={title} aria-pressed={key === 'locationSharing' ? locationSharing : settings[key]} onClick={() => key === 'locationSharing' ? onLocationSharing(!locationSharing) : setSettings((state) => ({ ...state, [key]: !state[key] }))} /></div>)}
       </div></div>
-      <div className="settings-section"><div className="settings-section-title">계정</div><button className="sos-btn" onClick={onLogout}>로그아웃</button></div>
+      <div className="settings-section"><div className="settings-section-title">계정</div><button className="settings-logout" onClick={onLogout}>로그아웃</button></div>
     </section>
   );
 }
@@ -1046,8 +991,8 @@ function DonationHistoryPage({ onBack, onScan, scanning, speech }) {
       <Header title="후원 내역" onBack={onBack} onScan={onScan} scanning={scanning} />
       <div className="dh-body">
         <div className="dh-art" aria-hidden="true">♡</div>
-        <div className="dh-thanks">따뜻한 마음을 함께 나눠주셔서 감사합니다</div>
-        <div className="dh-total-card"><div className="dh-total-label">지금까지 소리길이 후원한 금액</div><div className="dh-total">₩{total.toLocaleString()}</div><div className="dh-total-sub">총 {DONATIONS.length}곳에 후원했어요</div></div>
+        <div className="dh-thanks">후원 내역 예시 화면입니다</div>
+        <div className="dh-total-card"><div className="dh-total-label">데모 데이터 기준 누적 금액</div><div className="dh-total">₩{total.toLocaleString()}</div><div className="dh-total-sub">실제 후원 내역이 아닌 예시입니다</div></div>
         <div className="dh-section-title">후원 내역</div>
         <div className="dh-list">{DONATIONS.map((item) => <button className="dh-item" key={item.date} onClick={() => speech.speak(`${item.date.replace(/\./g, '년 ')} ${item.org}에 ${item.amount.toLocaleString()}원, ${item.purpose}`)}><span className="dh-item-icon">♡</span><span className="dh-item-main"><div className="dh-item-org">{item.org}</div><div className="dh-item-purpose">{item.purpose}</div></span><span className="dh-item-right"><div className="dh-item-amount">₩{item.amount.toLocaleString()}</div><div className="dh-item-date">{item.date}</div></span></button>)}</div>
       </div>
@@ -1099,7 +1044,7 @@ function GuardianPage({ onBack, speech, onCommunity }) {
       <Header title="가족·지인" onBack={onBack} onScan={() => {}} scanning={false} />
       <div className="guardian-body">
         {current ? <div className="guardian-view"><div className="guardian-icon">♧</div><div className="guardian-hello">{current.name}님, 안녕하세요!</div><div className="guardian-card family-status-card"><span>연결된 사용자: {current.linkEmail}</span><span>관계: {current.relation || '-'}</span></div><button className="btn-primary" onClick={onCommunity}>커뮤니티 보기</button><button className="link-btn" onClick={() => { setCurrent(null); setForm({ name: '', email: '', password: '', linkEmail: '', relation: '' }); }}>로그아웃</button></div> : <>
-          <div className="guardian-view"><div className="guardian-icon">♧</div><div className="donate-title">{mode === 'signup' ? '가족·지인 가입' : '가족·지인 로그인'}</div><p className="guardian-sub">가족의 VoiceMap 소식과 이동 안전을 함께 확인하세요.</p>
+          <div className="guardian-view"><div className="guardian-icon">♧</div><div className="donate-title">{mode === 'signup' ? '가족·지인 가입' : '가족·지인 로그인'}</div><p className="guardian-sub">가족·지인 계정은 현재 이 브라우저에만 저장되는 데모입니다. 실제 가족 위치와 알림은 연결되지 않습니다.</p>
             <form id="guardianForm" onSubmit={submit}>
               {mode === 'signup' && <><Field label="이름" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /><Field label="연결된 사용자 이메일" type="email" value={form.linkEmail} onChange={(e) => setForm({ ...form, linkEmail: e.target.value })} /><Field label="관계 (선택)" value={form.relation} onChange={(e) => setForm({ ...form, relation: e.target.value })} /></>}
               <Field label="이메일" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
@@ -1163,18 +1108,24 @@ function App() {
   const [pendingSearch, setPendingSearch] = useState('');
   const [settings, setSettings] = useState(() => {
     return {
-      voiceEnabled: getStorageItem('voicemap_voice_enabled', 'true') !== 'false',
       notificationsEnabled: getStorageItem('voicemap_notifications_enabled', 'true') !== 'false',
       periodicCheckIn: getStorageItem('voicemap_periodic_checkin', 'false') === 'true',
     };
   });
-  const [locationSharing, setLocationSharing] = useState(() => getStorageItem('voicemap_location_share', 'true') !== 'false');
+  const [locationSharing, setLocationSharing] = useState(() =>
+    getStorageItem('voicemap_location_share_consent', 'false') === 'true'
+      && getStorageItem('voicemap_location_share', 'false') === 'true'
+  );
   const sidebarRef = useRef(null);
   const locationRequestRef = useRef(0);
+  const checkInGenerationRef = useRef(0);
+  const checkInBusyRef = useRef(false);
   const guestIdRef = useRef(identity.guestId || null);
   const sessionIdRef = useRef(`sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
   const portal = usePortalState(initialScreen);
   const speech = useVoiceSpeech();
+  const speechStateRef = useRef(speech);
+  speechStateRef.current = speech;
   const scan = useAccessibilityScan(speech.speak);
   const unread = notifications.filter((item) => !item.read).length;
   const donationTotal = DONATIONS.reduce((sum, donation) => sum + donation.amount, 0);
@@ -1182,6 +1133,10 @@ function App() {
   useEffect(() => {
     api.health().catch((error) => console.warn('서버 연결 상태를 확인하지 못했습니다.', error));
   }, []);
+
+  useEffect(() => {
+    checkInGenerationRef.current += 1;
+  }, [authenticated, settings.periodicCheckIn, portal.screen]);
 
   useEffect(() => {
     let active = true;
@@ -1269,11 +1224,14 @@ function App() {
   }, authenticated ? 30000 : null);
 
   useEffect(() => {
-    setStorageItem('voicemap_voice_enabled', String(settings.voiceEnabled));
     setStorageItem('voicemap_notifications_enabled', String(settings.notificationsEnabled));
     setStorageItem('voicemap_periodic_checkin', String(settings.periodicCheckIn));
   }, [settings]);
-  useEffect(() => { setStorageItem('voicemap_location_share', String(locationSharing)); }, [locationSharing]);
+  useEffect(() => {
+    if (!authenticated) return;
+    setStorageItem('voicemap_location_share', String(locationSharing));
+    setStorageItem('voicemap_location_share_consent', 'true');
+  }, [authenticated, locationSharing]);
 
   useEffect(() => () => scan.stop(), [portal.screen, sidebarOpen]);
 
@@ -1339,11 +1297,12 @@ function App() {
   }
 
   async function sayAndListen(type, context, fallback) {
-    if (settings.voiceEnabled) await speakFallback(type, context, fallback).then(speech.speak);
+    await speakFallback(type, context, fallback).then(speech.speak);
     return speech.listen();
   }
 
   async function processVoice(raw) {
+    checkInGenerationRef.current += 1;
     const text = mapTools.correctSpeech(raw);
     if (!text) return;
     if (/구독|멤버십|요금제/.test(text)) { navigate('subscribe'); return; }
@@ -1369,7 +1328,7 @@ function App() {
       return;
     }
     try {
-      const answer = await api.chat({ sessionId: sessionIdRef.current, userMessage: text, context: { screen: portal.screen, location: userLocation } });
+      const answer = await api.chat({ sessionId: sessionIdRef.current, userMessage: text, context: { screen: portal.screen } });
       if (answer.action === 'search' && answer.place) {
         setPendingSearch(answer.place);
         navigate('map');
@@ -1390,11 +1349,13 @@ function App() {
 
   async function homeVoice() {
     if (speech.listening) { speech.cancel(); return; }
+    checkInGenerationRef.current += 1;
     const text = await sayAndListen('greeting', { userName: user.name }, '어디로 안내해 드릴까요?');
     await processVoice(text);
   }
 
   async function requestHelp() {
+    checkInGenerationRef.current += 1;
     await speech.speak('무엇을 도와드릴까요?');
     if (!speech.recognitionSupported) {
       speech.announceUnsupported();
@@ -1433,14 +1394,24 @@ function App() {
   useInterval(async () => {
     if (!authenticated || speech.listening || speech.speaking || !settings.periodicCheckIn || (portal.screen !== 'homeScreen' && portal.screen !== 'mapScreen')) return;
     if (portal.screen === 'mapScreen' && document.querySelector('.nav-panel.visible')) return;
-    const activeScreen = portal.screen === 'mapScreen' ? '지도' : '홈';
-    const prompt = await speakFallback('checkin', { userName: user.name, screen: activeScreen }, `${user.name}님, 필요한 것이 있으시면 말씀해주세요.`);
-    await speech.speak(prompt);
-    const heard = await speech.listen();
-    if (heard) await processVoice(heard);
+    if (checkInBusyRef.current) return;
+    checkInBusyRef.current = true;
+    const generation = checkInGenerationRef.current;
+    try {
+      const activeScreen = portal.screen === 'mapScreen' ? '지도' : '홈';
+      const prompt = await speakFallback('checkin', { userName: user.name, screen: activeScreen }, `${user.name}님, 필요한 것이 있으시면 말씀해주세요.`);
+      if (generation !== checkInGenerationRef.current || speechStateRef.current.listening || speechStateRef.current.speaking) return;
+      await speech.speak(prompt);
+      if (generation !== checkInGenerationRef.current || speechStateRef.current.listening) return;
+      const heard = await speech.listen();
+      if (generation === checkInGenerationRef.current && authenticated && settings.periodicCheckIn && heard) await processVoice(heard);
+    } finally {
+      checkInBusyRef.current = false;
+    }
   }, authenticated && settings.periodicCheckIn ? 50000 : null);
 
   async function sendSOS() {
+    if (!window.confirm('가족에게 현재 위치와 긴급 알림을 보내시겠습니까?')) return;
     try {
       await api.emergency({ type: 'sos', battery, ...(userLocation || {}) });
       await speech.speak('긴급 알림을 가족에게 전송했습니다. 직접 전화도 해주세요.');
@@ -1449,6 +1420,7 @@ function App() {
   }
 
   async function notifyLocation(type, placeName, coordinates) {
+    if (!locationSharing) return;
     try { await api.notifyLocation({ type, placeName, ...(coordinates || {}) }); }
     catch (error) { console.error('가족 이동 알림을 보내지 못했습니다.', error); }
   }
@@ -1477,11 +1449,14 @@ function App() {
     removeStorageItem('voicemap_last_name');
     removeStorageItem('voicemap_last_email');
     removeStorageItem('voicemap_guest_id');
+    removeStorageItem('voicemap_location_share');
+    removeStorageItem('voicemap_location_share_consent');
     setAuthenticated(false);
     setIdentity({ name: '', email: '', guestId: '' });
     setStartupError('');
     setUser({ id: null, name: '', email: '' });
     setUserLocation(null);
+    setLocationSharing(false);
     setNotifications([]);
     portal.reset('signupScreen');
     sessionIdRef.current = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -1515,8 +1490,8 @@ function App() {
       {authenticated && <Sidebar open={sidebarOpen} user={user} unread={unread} onClose={() => setSidebarOpen(false)} onNavigate={navigate} scanRef={sidebarRef} scanning={scan.scanning} onScan={() => startScan(sidebarRef.current, '메뉴 화면입니다.')} />}
       {!authenticated && portal.screen === 'signupScreen' && <SignupScreen identity={identity} onAuthenticated={authenticate} onGuardian={() => navigate('guardian')} speech={speech} startupError={startupError} />}
       {authenticated && portal.screen === 'homeScreen' && <HomePage user={user} onNavigate={navigate} onVoice={homeVoice} onHelp={requestHelp} onSOS={sendSOS} voice={speech} startupError={startupError} donationAmount={donationTotal} onDonation={() => navigate('donateHistory')} onScan={scanCurrent} />}
-      {authenticated && portal.screen === 'mapScreen' && <MapPage key="map" onBack={portal.goBack} onScan={scanCurrent} scanning={scan.scanning} location={userLocation} onLocationUpdate={setUserLocation} onNavigationState={setNavigationTracking} onNotify={notifyLocation} onSaveRoute={saveRoute} onSavePlace={savePlace} onMessage={(message) => { if (settings.voiceEnabled) speech.speak(message); }} onHelp={requestHelp} speech={speech} voice={speech} target={targetPlace} clearTarget={() => setTargetPlace(null)} initialQuery={pendingSearch} clearPendingSearch={() => setPendingSearch('')} />}
-      {authenticated && portal.screen === 'familyScreen' && <FamilyPage user={user} location={userLocation} battery={battery} notifications={notifications} onNotifications={refreshNotifications} onShareLocation={() => setLocationSharing((value) => !value)} onSOS={sendSOS} {...sharedProps} speech={speech} />}
+      {authenticated && portal.screen === 'mapScreen' && <MapPage key="map" onBack={portal.goBack} onScan={scanCurrent} scanning={scan.scanning} location={userLocation} onLocationUpdate={setUserLocation} onNavigationState={setNavigationTracking} onNotify={notifyLocation} onSaveRoute={saveRoute} onSavePlace={savePlace} onMessage={(message) => speech.speak(message)} onHelp={requestHelp} speech={speech} voice={speech} target={targetPlace} clearTarget={() => setTargetPlace(null)} initialQuery={pendingSearch} clearPendingSearch={() => setPendingSearch('')} />}
+      {authenticated && portal.screen === 'familyScreen' && <FamilyPage user={user} location={userLocation} battery={battery} notifications={notifications} onNotifications={refreshNotifications} onSOS={sendSOS} {...sharedProps} speech={speech} />}
       {authenticated && portal.screen === 'profileScreen' && <ProfilePage user={user} onUpdate={(next) => {
         const nextIdentity = { ...identity, name: next.name, email: next.email || '' };
         setUser({ ...next, isGuest: user.isGuest });
