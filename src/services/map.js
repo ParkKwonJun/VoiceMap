@@ -100,12 +100,13 @@ const NEARBY = {
     return { query: normalized, category: nearby ? nearbyKey : null, places };
   }
 
-  async function getRoute(from, to, profile) {
+  async function getRoute(from, to, profile = 'foot') {
     const mode = profile || 'foot';
     const url = `https://router.project-osrm.org/route/v1/${mode}/${from.lng},${from.lat};${to.lng},${to.lat}?overview=full&geometries=geojson&steps=true`;
     const response = await fetch(url);
     if (!response.ok) throw new Error('경로를 계산할 수 없습니다.');
     const data = await response.json();
+    // OSRM responses do not identify the profile used; verify server profile configuration or test pedestrian-only segments before trusting walking routes.
     return data.routes?.[0] || null;
   }
 

@@ -3,6 +3,7 @@ import api from './services/api.js';
 import useVoiceSpeech from './hooks/useSpeech.js';
 import useAccessibilityScan from './hooks/useAccessibilityScan.js';
 import * as mapTools from './services/map.js';
+import { calcDist } from './utils/geo.ts';
 const DONATIONS = [
   { date: '2026.11.15', org: '시각장애인 복지관', purpose: '점자블록 보수 지원', amount: 500000 },
   { date: '2026.10.20', org: '안내견 양성 기관', purpose: '안내견 훈련 지원', amount: 400000 },
@@ -228,7 +229,27 @@ function HomePage({ user, onNavigate, onVoice, onSOS, voice, donationAmount, onD
   );
 }
 
-function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, onSavePlace, onMessage, voice, speech, target, clearTarget, initialQuery, clearPendingSearch }) {
+function densifyRoutePoints(points) {
+  if (points.length < 2) return points;
+  const dense = [];
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const [startLat, startLng] = points[index];
+    const [endLat, endLng] = points[index + 1];
+    const segmentLength = calcDist(startLat, startLng, endLat, endLng);
+    const sections = Math.max(1, Math.ceil(segmentLength / 10));
+    for (let section = 0; section < sections; section += 1) {
+      const progress = section / sections;
+      dense.push([
+        startLat + (endLat - startLat) * progress,
+        startLng + (endLng - startLng) * progress,
+      ]);
+    }
+  }
+  dense.push(points[points.length - 1]);
+  return dense;
+}
+
+function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavigationState, onNotify, onSaveRoute, onSavePlace, onMessage, voice, speech, target, clearTarget, initialQuery, clearPendingSearch }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const locMarkerRef = useRef(null);
@@ -236,9 +257,19 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
   const routeLayersRef = useRef([]);
   const routePointsRef = useRef([]);
   const destRef = useRef(null);
-  const offRouteCountRef = useRef(0);
+  const navigationWatchRef = useRef(null);
+  const guidanceTimerRef = useRef(null);
+  const offRouteSinceRef = useRef(null);
+  const lastRerouteAtRef = useRef(0);
+  const reroutingRef = useRef(false);
+  const navigationGenerationRef = useRef(0);
+  const lowAccuracyWarnedRef = useRef(false);
+  const preannouncedStepRef = useRef(new Set());
   const lastDangerAtRef = useRef(0);
   const stepIndexRef = useRef(0);
+  const latestLocationRef = useRef(location);
+  const latestNavigationRef = useRef(null);
+  const latestSpeechRef = useRef(speech);
   const [query, setQuery] = useState('');
   const [destination, setDestination] = useState(null);
   const [results, setResults] = useState([]);
@@ -248,6 +279,10 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
   const [mapStatus, setMapStatus] = useState('');
   const [tripleTap, setTripleTap] = useState(false);
   const tripleRef = useRef({ count: 0, timer: null });
+  const navigationActive = Boolean(navigation);
+  latestLocationRef.current = location;
+  latestNavigationRef.current = navigation;
+  latestSpeechRef.current = speech;
 
   const clearLayers = useCallback(() => {
     if (!mapRef.current) return;
@@ -255,14 +290,30 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
     routeLayersRef.current = [];
   }, []);
 
+  function activateNavigation(nextNavigation) {
+    if (!navigationActive) {
+      navigationGenerationRef.current += 1;
+      lowAccuracyWarnedRef.current = false;
+      lastRerouteAtRef.current = 0;
+    }
+    preannouncedStepRef.current.clear();
+    offRouteSinceRef.current = null;
+    stepIndexRef.current = 0;
+    setStepIndex(0);
+    setNavigation(nextNavigation);
+    onNavigationState(true);
+  }
+
   useEffect(() => {
     if (!containerRef.current || mapRef.current || !window.L) return undefined;
     const map = window.L.map(containerRef.current, { zoomControl: false, attributionControl: false }).setView([37.5665, 126.978], 15);
     mapRef.current = map;
     window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
     const resize = () => map.invalidateSize();
-    window.setTimeout(resize, 150);
+    const resizeTimer = window.setTimeout(resize, 150);
     return () => {
+      window.clearTimeout(resizeTimer);
+      if (tripleRef.current.timer) window.clearTimeout(tripleRef.current.timer);
       map.remove();
       mapRef.current = null;
       locMarkerRef.current = null;
@@ -277,38 +328,58 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
     else locMarkerRef.current = window.L.circleMarker(point, { radius: 9, fillColor: '#6366f1', fillOpacity: 1, color: '#fff', weight: 3 }).addTo(mapRef.current);
     if (!navigation) mapRef.current.setView(point, mapRef.current.getZoom() < 12 ? 15 : mapRef.current.getZoom());
     if (!navigation || !destRef.current) return;
-    const remaining = mapTools.distance(location.lat, location.lng, destRef.current.lat, destRef.current.lng);
-    if (remaining < 50) {
+    const remaining = calcDist(location.lat, location.lng, destRef.current.lat, destRef.current.lng);
+    if (remaining <= 20) {
       const arrived = destRef.current;
       stopNavigation();
-      speech.speak(`${arrived.name}에 도착했습니다. 안내를 종료합니다.`);
+      speech.speak(`${arrived.name} 목적지에 도착했습니다.`);
       if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 400]);
       return;
     }
+
     const points = routePointsRef.current;
     if (points.length) {
-    let nearest = Infinity;
-    let nearestIndex = 0;
-    points.forEach(([lat, lng], index) => {
-      const distance = mapTools.distance(location.lat, location.lng, lat, lng);
-      if (distance < nearest) { nearest = distance; nearestIndex = index; }
-    });
-      if (nearest > 50) offRouteCountRef.current += 1;
-      else offRouteCountRef.current = 0;
-    if (nearest > 30 && nearest <= 50 && offRouteCountRef.current === 1) speech.speak('경로에서 조금 벗어났습니다. 주변을 살펴 조심히 이동해주세요.');
-    const progress = points.length > 1 ? nearestIndex / (points.length - 1) : 0;
-    const nextStep = Math.min(navigation.steps.length - 1, Math.floor(progress * navigation.steps.length));
-    if (nextStep > stepIndexRef.current) {
-      stepIndexRef.current = nextStep;
-      setStepIndex(nextStep);
-      speech.speak(navigation.steps[nextStep].instruction);
-    }
-      if (offRouteCountRef.current >= 3) {
-        offRouteCountRef.current = 0;
-        speech.speak('경로를 벗어나 경로를 다시 계산합니다.');
-        calculateRoute(destRef.current);
+      let nearest = Infinity;
+      points.forEach(([lat, lng]) => {
+        nearest = Math.min(nearest, calcDist(location.lat, location.lng, lat, lng));
+      });
+
+      const now = Date.now();
+      if (nearest > 40) {
+        if (offRouteSinceRef.current === null) offRouteSinceRef.current = now;
+        const offRouteLongEnough = now - offRouteSinceRef.current >= 10000;
+        const cooldownElapsed = now - lastRerouteAtRef.current >= 60000;
+        if (offRouteLongEnough && cooldownElapsed && !reroutingRef.current) {
+          const destinationToRetry = destRef.current;
+          const generation = navigationGenerationRef.current;
+          lastRerouteAtRef.current = now;
+          reroutingRef.current = true;
+          speech.speak('경로를 이탈했어요. 다시 찾을게요').then(() => {
+            if (navigationGenerationRef.current !== generation || destRef.current !== destinationToRetry) return;
+            return calculateRoute(destinationToRetry);
+          })
+            .finally(() => { reroutingRef.current = false; });
+        }
+      } else {
+        offRouteSinceRef.current = null;
+      }
+
+      const nextIndex = stepIndexRef.current + 1;
+      const nextStep = navigation.steps[nextIndex];
+      if (nextStep?.loc) {
+        const [lng, lat] = nextStep.loc;
+        const distanceToStep = calcDist(location.lat, location.lng, lat, lng);
+        if (distanceToStep <= 50 && distanceToStep > 20 && !preannouncedStepRef.current.has(nextIndex)) {
+          preannouncedStepRef.current.add(nextIndex);
+          speech.speak(`${mapTools.formatDistance(distanceToStep)} 앞에서 ${nextStep.instruction}`);
+        } else if (distanceToStep <= 20) {
+          stepIndexRef.current = nextIndex;
+          setStepIndex(nextIndex);
+          speech.speak(nextStep.instruction);
+        }
       }
     }
+
     if (Date.now() - lastDangerAtRef.current > 30000) {
       lastDangerAtRef.current = Date.now();
       const params = new URLSearchParams({ format: 'json', q: 'traffic signal', limit: '3', 'accept-language': 'ko', viewbox: `${location.lng - .002},${location.lat + .002},${location.lng + .002},${location.lat - .002}`, bounded: '1' });
@@ -349,8 +420,9 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
     const searchTerm = String(value || query).trim();
     if (!searchTerm || !mapRef.current) return;
     setBusy(true);
+    if (navigation) stopNavigation(false);
+    else onNavigationState(false);
     setMapStatus('장소를 검색하고 있습니다...');
-    setNavigation(null);
     try {
       const response = await mapTools.searchPlaces(searchTerm, location);
       if (!response.places.length) {
@@ -403,14 +475,12 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
       if (!route) {
         const meters = mapTools.distance(location.lat, location.lng, dest.lat, dest.lng);
         const line = [[location.lat, location.lng], [dest.lat, dest.lng]];
-        routePointsRef.current = line;
+        routePointsRef.current = densifyRoutePoints(line);
         clearLayers();
         const polyline = window.L.polyline(line, { color: '#6366f1', weight: 5, dashArray: '10,10' }).addTo(mapRef.current);
         routeLayersRef.current.push(polyline);
         mapRef.current.fitBounds(polyline.getBounds(), { padding: [50, 80] });
-        setNavigation({ destination: dest, distance: meters, duration: meters / 1.2, steps: [{ instruction: `${dest.name} 방향으로 직진하세요. 약 ${mapTools.formatDistance(meters)} 남았습니다.`, distance: meters }] });
-        setStepIndex(0);
-        stepIndexRef.current = 0;
+        activateNavigation({ destination: dest, distance: meters, duration: meters / 1.2, steps: [{ instruction: `${dest.name} 방향으로 직진하세요. 약 ${mapTools.formatDistance(meters)} 남았습니다.`, distance: meters, loc: [dest.lng, dest.lat] }] });
         setMapStatus('직선 경로로 안내 중입니다.');
         speech.speak(`도보 경로를 찾지 못해 ${dest.name} 방향으로 직선 안내를 시작합니다. ${mapTools.formatDistance(meters)} 거리입니다.`);
         onNotify('depart', dest.name, location);
@@ -420,16 +490,15 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
       const steps = route.legs.flatMap((leg) => leg.steps || []).map((step) => ({
         instruction: mapTools.instructionFor(step),
         distance: step.distance || 0,
-      })).filter((step) => step.instruction);
+        loc: step.maneuver?.location,
+      })).filter((step) => step.instruction && Array.isArray(step.loc) && step.loc.length === 2);
       const coords = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-      routePointsRef.current = coords;
+      routePointsRef.current = densifyRoutePoints(coords);
       clearLayers();
       const polyline = window.L.polyline(coords, { color: '#6366f1', weight: 5, opacity: .85 }).addTo(mapRef.current);
       routeLayersRef.current.push(polyline);
       mapRef.current.fitBounds(polyline.getBounds(), { padding: [50, 80] });
-      setNavigation({ destination: dest, distance: route.distance, duration: route.duration, steps: steps.length ? steps : [{ instruction: `${dest.name} 방향으로 이동하세요.`, distance: route.distance }] });
-      setStepIndex(0);
-      stepIndexRef.current = 0;
+      activateNavigation({ destination: dest, distance: route.distance, duration: route.duration, steps: steps.length ? steps : [{ instruction: `${dest.name} 방향으로 이동하세요.`, distance: route.distance, loc: [dest.lng, dest.lat] }] });
       setMapStatus(`${dest.name}까지 도보 경로 안내 중입니다.`);
       onNotify('depart', dest.name, location);
       onSaveRoute(dest, route.distance, route.duration);
@@ -470,12 +539,12 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
       ]);
       if (!legs[0] || !legs[1] || !legs[2]) return false;
       const steps = [
-        { instruction: `${fromStop.display_name.split(',')[0]} 정류장까지 ${mapTools.formatDistance(legs[0].distance)} 걸어가세요.`, distance: legs[0].distance },
-        { instruction: `${fromStop.display_name.split(',')[0]}에서 버스를 타고 ${toStop.display_name.split(',')[0]} 정류장에서 내리세요.`, distance: legs[1].distance },
-        { instruction: `${toStop.display_name.split(',')[0]}에서 ${dest.name}까지 ${mapTools.formatDistance(legs[2].distance)} 걸어가세요.`, distance: legs[2].distance },
+        { instruction: `${fromStop.display_name.split(',')[0]} 정류장까지 ${mapTools.formatDistance(legs[0].distance)} 걸어가세요.`, distance: legs[0].distance, loc: [Number(fromStop.lon), Number(fromStop.lat)] },
+        { instruction: `${fromStop.display_name.split(',')[0]}에서 버스를 타고 ${toStop.display_name.split(',')[0]} 정류장에서 내리세요.`, distance: legs[1].distance, loc: [Number(toStop.lon), Number(toStop.lat)] },
+        { instruction: `${toStop.display_name.split(',')[0]}에서 ${dest.name}까지 ${mapTools.formatDistance(legs[2].distance)} 걸어가세요.`, distance: legs[2].distance, loc: [dest.lng, dest.lat] },
       ];
       const coords = legs.flatMap((leg) => leg.geometry.coordinates.map(([lng, lat]) => [lat, lng]));
-      routePointsRef.current = coords;
+      routePointsRef.current = densifyRoutePoints(coords);
       clearLayers();
       const polyline = window.L.polyline(coords, { color: '#3b82f6', weight: 5, opacity: .85 }).addTo(mapRef.current);
       routeLayersRef.current.push(polyline);
@@ -483,9 +552,7 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
       mapRef.current.fitBounds(polyline.getBounds(), { padding: [50, 80] });
       const totalDistance = legs.reduce((sum, leg) => sum + leg.distance, 0);
       const totalDuration = legs.reduce((sum, leg) => sum + leg.duration, 0);
-      setNavigation({ destination: dest, distance: totalDistance, duration: totalDuration, steps });
-      setStepIndex(0);
-      stepIndexRef.current = 0;
+      activateNavigation({ destination: dest, distance: totalDistance, duration: totalDuration, steps });
       setMapStatus('도보와 버스를 포함한 대중교통 경로 안내 중입니다.');
       onNotify('depart', dest.name, location);
       onSaveRoute(dest, totalDistance, totalDuration);
@@ -497,14 +564,107 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
     }
   }
 
-  function stopNavigation() {
+  useEffect(() => {
+    if (!navigationActive) return undefined;
+    if (!navigator.geolocation) {
+      speech.speak('위치 정보를 사용할 수 없어 길 안내를 종료합니다.');
+      stopNavigation(false);
+      return undefined;
+    }
+
+    let watchId;
+    try {
+      watchId = navigator.geolocation.watchPosition(
+        (position) => {
+          if (position.coords.accuracy > 50 && !lowAccuracyWarnedRef.current) {
+            lowAccuracyWarnedRef.current = true;
+            speech.speak('위치 정확도가 낮아요');
+          }
+          onLocationUpdate({
+            lat: position.coords.latitude,
+            lng: position.coords.longitude,
+          });
+        },
+        (error) => {
+          if (navigationWatchRef.current !== watchId) return;
+          const message = error.code === 1
+            ? '위치 권한이 거부됐어요. 권한을 허용한 뒤 다시 안내를 시작해주세요.'
+            : '현재 위치를 가져오지 못했습니다. 길 안내를 종료합니다.';
+          speech.speak(message);
+          stopNavigation(false);
+        },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 },
+      );
+    } catch (error) {
+      console.error('위치 추적을 시작하지 못했습니다.', error);
+      speech.speak('현재 위치를 가져오지 못했습니다. 길 안내를 종료합니다.');
+      stopNavigation(false);
+      return undefined;
+    }
+    navigationWatchRef.current = watchId;
+    return () => {
+      if (navigationWatchRef.current === watchId) {
+        navigator.geolocation.clearWatch(watchId);
+        navigationWatchRef.current = null;
+      }
+    };
+  }, [navigationActive, onLocationUpdate, speech.speak]);
+
+  useEffect(() => {
+    if (!navigationActive) return undefined;
+    guidanceTimerRef.current = window.setInterval(() => {
+      const activeNavigation = latestNavigationRef.current;
+      const currentLocation = latestLocationRef.current;
+      if (!activeNavigation || latestSpeechRef.current.speaking || latestSpeechRef.current.listening) return;
+      const currentStep = activeNavigation.steps[stepIndexRef.current];
+      const remaining = currentLocation
+        ? calcDist(currentLocation.lat, currentLocation.lng, activeNavigation.destination.lat, activeNavigation.destination.lng)
+        : activeNavigation.distance;
+      speech.speak(`${currentStep?.instruction || '경로를 따라 이동하세요.'} 목적지까지 ${mapTools.formatDistance(remaining)} 남았습니다.`);
+    }, 30000);
+    return () => {
+      if (guidanceTimerRef.current !== null) {
+        window.clearInterval(guidanceTimerRef.current);
+        guidanceTimerRef.current = null;
+      }
+    };
+  }, [navigationActive, speech.speak]);
+
+  useEffect(() => () => {
+    navigationGenerationRef.current += 1;
+    reroutingRef.current = false;
+    if (navigationWatchRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(navigationWatchRef.current);
+      navigationWatchRef.current = null;
+    }
+    if (guidanceTimerRef.current !== null) {
+      window.clearInterval(guidanceTimerRef.current);
+      guidanceTimerRef.current = null;
+    }
+    onNavigationState(false);
+  }, [onNavigationState]);
+
+  function stopNavigation(notifyArrival = true) {
     const previous = destRef.current;
+    navigationGenerationRef.current += 1;
+    reroutingRef.current = false;
+    if (navigationWatchRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(navigationWatchRef.current);
+      navigationWatchRef.current = null;
+    }
+    if (guidanceTimerRef.current !== null) {
+      window.clearInterval(guidanceTimerRef.current);
+      guidanceTimerRef.current = null;
+    }
+    onNavigationState(false);
     setNavigation(null);
     destRef.current = null;
     routePointsRef.current = [];
+    offRouteSinceRef.current = null;
+    preannouncedStepRef.current.clear();
     clearLayers();
     setMapStatus('길 안내가 종료되었습니다.');
-    if (previous) onNotify('arrive', previous.name, location);
+    if (notifyArrival && previous) onNotify('arrive', previous.name, location);
   }
 
   function handleBack() {
@@ -596,7 +756,7 @@ function MapPage({ onBack, onScan, scanning, location, onNotify, onSaveRoute, on
             <div className="nav-instruction"><span aria-hidden="true">↗</span><div className="nav-step-text">{step?.instruction || '경로를 따라 이동하세요.'}</div><button type="button" className="link-btn" onClick={() => speech.speak(step?.instruction || '경로를 따라 이동하세요.')}>다시 듣기</button></div>
             <div className="nav-bottom-row"><div className="nav-safety">점자블록 경로 우선 안내 중</div><button className="nav-save-btn" onClick={() => onSavePlace(navigation.destination)}>☆ 즐겨찾기</button></div>
             <div className="nav-hint">화면을 세 번 터치하면 AI 도우미를 호출합니다</div>
-            {navigation.steps.length > 1 && <div className="nav-bottom-row"><button className="link-btn" onClick={() => setStepIndex((i) => Math.max(0, i - 1))}>이전 안내</button><button className="link-btn" onClick={() => { const next = Math.min(stepIndex + 1, navigation.steps.length - 1); setStepIndex(next); speech.speak(navigation.steps[next].instruction); }}>다음 안내</button></div>}
+            {navigation.steps.length > 1 && <div className="nav-bottom-row"><button className="link-btn" onClick={() => { const previous = Math.max(0, stepIndexRef.current - 1); stepIndexRef.current = previous; setStepIndex(previous); }}>이전 안내</button><button className="link-btn" onClick={() => { const next = Math.min(stepIndexRef.current + 1, navigation.steps.length - 1); stepIndexRef.current = next; setStepIndex(next); speech.speak(navigation.steps[next].instruction); }}>다음 안내</button></div>}
           </div>
         )}
       </div>
@@ -997,6 +1157,7 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [signupMessage, setSignupMessage] = useState('안녕하세요!');
   const [userLocation, setUserLocation] = useState(null);
+  const [navigationTracking, setNavigationTracking] = useState(false);
   const [battery, setBattery] = useState(null);
   const [notifications, setNotifications] = useState([]);
   const [targetPlace, setTargetPlace] = useState(null);
@@ -1034,14 +1195,14 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!authenticated || !navigator.geolocation) return undefined;
+    if (!authenticated || !navigator.geolocation || (portal.screen === 'mapScreen' && navigationTracking)) return undefined;
     const watchId = navigator.geolocation.watchPosition(
       (position) => setUserLocation({ lat: position.coords.latitude, lng: position.coords.longitude }),
       (error) => console.warn('현재 위치를 가져오지 못했습니다.', error.message),
       { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 },
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [authenticated]);
+  }, [authenticated, navigationTracking, portal.screen]);
 
   useEffect(() => {
     if (!authenticated || !navigator.getBattery) return undefined;
@@ -1238,7 +1399,7 @@ function App() {
       {authenticated && <Sidebar open={sidebarOpen} user={user} unread={unread} onClose={() => setSidebarOpen(false)} onNavigate={navigate} scanRef={sidebarRef} scanning={scan.scanning} onScan={() => startScan(sidebarRef.current, '메뉴 화면입니다.')} />}
       {!authenticated && portal.screen === 'signupScreen' && <SignupScreen onAuthenticated={authenticate} onGuardian={() => navigate('guardian')} speech={speech} onMessage={setSignupMessage} />}
       {authenticated && portal.screen === 'homeScreen' && <HomePage user={user} onNavigate={navigate} onVoice={homeVoice} onSOS={sendSOS} voice={speech} donationAmount={donationTotal} onDonation={() => navigate('donateHistory')} onScan={scanCurrent} />}
-      {authenticated && portal.screen === 'mapScreen' && <MapPage key="map" onBack={portal.goBack} onScan={scanCurrent} scanning={scan.scanning} location={userLocation} onNotify={notifyLocation} onSaveRoute={saveRoute} onSavePlace={savePlace} onMessage={(message) => { if (settings.voiceEnabled) speech.speak(message); }} speech={speech} voice={speech} target={targetPlace} clearTarget={() => setTargetPlace(null)} initialQuery={pendingSearch} clearPendingSearch={() => setPendingSearch('')} />}
+      {authenticated && portal.screen === 'mapScreen' && <MapPage key="map" onBack={portal.goBack} onScan={scanCurrent} scanning={scan.scanning} location={userLocation} onLocationUpdate={setUserLocation} onNavigationState={setNavigationTracking} onNotify={notifyLocation} onSaveRoute={saveRoute} onSavePlace={savePlace} onMessage={(message) => { if (settings.voiceEnabled) speech.speak(message); }} speech={speech} voice={speech} target={targetPlace} clearTarget={() => setTargetPlace(null)} initialQuery={pendingSearch} clearPendingSearch={() => setPendingSearch('')} />}
       {authenticated && portal.screen === 'familyScreen' && <FamilyPage user={user} location={userLocation} battery={battery} notifications={notifications} onNotifications={refreshNotifications} onShareLocation={() => setLocationSharing((value) => !value)} onSOS={sendSOS} {...sharedProps} speech={speech} />}
       {authenticated && portal.screen === 'profileScreen' && <ProfilePage user={user} onUpdate={(next) => { setUser(next); localStorage.setItem('voicemap_last_name', next.name); localStorage.setItem('voicemap_last_email', next.email); }} {...sharedProps} speech={speech} onNavigate={navigate} onSetTarget={setTargetPlace} />}
       {authenticated && portal.screen === 'settingsScreen' && <SettingsPage {...sharedProps} settings={settings} setSettings={setSettings} onLogout={logout} locationSharing={locationSharing} onLocationSharing={setLocationSharing} />}
