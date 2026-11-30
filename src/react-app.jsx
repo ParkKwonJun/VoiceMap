@@ -1,4 +1,9 @@
-const { useCallback, useEffect, useMemo, useRef, useState } = React;
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import api from './services/api.js';
+import * as mapTools from './services/map.js';
+import useVoiceSpeech from './hooks/useSpeech.js';
+import useAccessibilityScan from './hooks/useAccessibilityScan.js';
+
 const api = window.VoiceMapApi;
 const mapTools = window.VoiceMapMap;
 const DONATIONS = [
@@ -1250,4 +1255,4 @@ function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 }
 
-ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+export default App;

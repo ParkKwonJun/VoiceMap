@@ -1,5 +1,6 @@
-window.useVoiceSpeech = function useVoiceSpeech() {
-  const { useCallback, useEffect, useRef, useState } = React;
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+export default function useVoiceSpeech() {
   const recognitionRef = useRef(null);
   const callbackRef = useRef(null);
   const [listening, setListening] = useState(false);
@@ -50,7 +51,7 @@ window.useVoiceSpeech = function useVoiceSpeech() {
         callbackRef.current?.(transcript.trim());
         callbackRef.current = null;
       }
-    };
+    }
     recognition.onerror = (event) => {
       setSpeechError(event.error === 'not-allowed' ? '마이크 권한을 허용해주세요.' : '음성을 인식하지 못했습니다.');
       callbackRef.current?.('');

@@ -1,5 +1,6 @@
-window.useAccessibilityScan = function useAccessibilityScan(speak) {
-  const { useCallback, useEffect, useRef, useState } = React;
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+export default function useAccessibilityScan(speak) {
   const [activeIndex, setActiveIndex] = useState(-1);
   const [scanning, setScanning] = useState(false);
   const itemsRef = useRef([]);
@@ -53,7 +54,7 @@ window.useAccessibilityScan = function useAccessibilityScan(speak) {
       if (token !== tokenRef.current) return;
       index += 1;
       window.setTimeout(readNext, 1200);
-    };
+    }
     readNext();
   }, [speak, stop]);
 
