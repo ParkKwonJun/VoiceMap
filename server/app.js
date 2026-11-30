@@ -1,8 +1,7 @@
-import { readFileSync, existsSync } from 'fs';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import Anthropic from '@anthropic-ai/sdk';
 import express from 'express';
 import cors from 'cors';
 import Database from './db/index.js';
@@ -12,6 +11,7 @@ import rateLimit from 'express-rate-limit';
 import { initializeSchema } from './db/schema.js';
 import { createAuthUser } from './middleware/authUser.js';
 import { createAuthRouter } from './routes/authRoutes.js';
+import { parseAssistantJson, removePendingUserMessage, trimHistory } from './chat-utils.js';
 
 const app = express();
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -34,12 +34,24 @@ const authLimiter = rateLimit({
   legacyHeaders: false
 });
 
-app.use(cors());
+const chatLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  message: { error: '요청이 너무 많습니다. 잠시 후 다시 시도해주세요.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const allowedOrigin = process.env.ALLOWED_ORIGIN
+  ? new URL(process.env.ALLOWED_ORIGIN).origin
+  : null;
+
+app.use(cors({
+  origin: (origin, callback) => callback(null, Boolean(origin && allowedOrigin && origin === allowedOrigin)),
+}));
 app.use(express.json({ limit: '1mb' }));
+app.get('/api/health', (req, res) => res.json({ ok: true }));
 app.get('/map.html', (req, res) => res.redirect('/?screen=map'));
-app.get('/preview.html', (req, res) => res.sendFile(path.join(PROJECT_ROOT, 'preview.html')));
-app.use('/css', express.static(path.join(PROJECT_ROOT, 'css')));
-app.use('/src', express.static(path.join(PROJECT_ROOT, 'src')));
 app.use(express.static(path.join(PROJECT_ROOT, 'dist')));
 
 // ===== DB 초기화 =====
@@ -86,23 +98,12 @@ app.delete('/api/family/:groupId/members/:userId', authUser, (req, res) => {
   res.json({ ok: true });
 });
 
-let config;
-try {
-  config = JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'config.json'), 'utf-8'));
-} catch {
-  config = {};
-}
-
-const GEMINI_KEY = process.env.GEMINI_API_KEY || config.GEMINI_API_KEY || '';
-let genAI = null, model = null;
-if (GEMINI_KEY) {
-  genAI = new GoogleGenerativeAI(GEMINI_KEY);
-  model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
-  console.log('Gemini AI 연결됨');
-} else {
-  console.warn('config.json에 GEMINI_API_KEY가 없습니다. AI 기능 없이 기본 모드로 작동합니다.');
-}
-
+const anthropic = process.env.ANTHROPIC_API_KEY
+  ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
+  : null;
+const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
+if (anthropic) console.log(`Anthropic AI 연결됨 (${CLAUDE_MODEL})`);
+else console.warn('ANTHROPIC_API_KEY가 없습니다. AI 기능 없이 기본 모드로 작동합니다.');
 
 const SYSTEM_PROMPT = `당신은 "VoiceMap"이라는 시각장애인용 음성 길안내 앱의 AI 비서입니다.
 
@@ -144,18 +145,38 @@ const SYSTEM_PROMPT = `당신은 "VoiceMap"이라는 시각장애인용 음성 �
 - 장소명이 불명확하면 추론 (예: "그 큰 공원" → place: "근처 큰 공원")`;
 
 const conversations = new Map();
+const CONVERSATION_TTL_MS = 30 * 60 * 1000;
 
-app.post('/api/chat', async (req, res) => {
-  const { sessionId, userMessage, context } = req.body;
+function pruneExpiredConversations(now = Date.now()) {
+  for (const [sessionId, conversation] of conversations) {
+    if (now - conversation.lastAccess > CONVERSATION_TTL_MS) {
+      conversations.delete(sessionId);
+    }
+  }
+}
 
-  if (!sessionId || !userMessage) {
-    return res.status(400).json({ error: 'sessionId와 userMessage가 필요합니다.' });
+const conversationCleanupTimer = setInterval(pruneExpiredConversations, 5 * 60 * 1000);
+conversationCleanupTimer.unref?.();
+
+app.post('/api/chat', chatLimiter, async (req, res) => {
+  const { sessionId, userMessage, context } = req.body || {};
+
+  if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 64) {
+    return res.status(400).json({ error: 'sessionId는 1자 이상 64자 이내의 문자열이어야 합니다.' });
+  }
+  if (typeof userMessage !== 'string' || !userMessage.trim() || userMessage.length > 200) {
+    return res.status(400).json({ error: 'userMessage는 1자 이상 200자 이내의 문자열이어야 합니다.' });
   }
 
-  if (!conversations.has(sessionId)) {
-    conversations.set(sessionId, []);
+  pruneExpiredConversations();
+  let conversation = conversations.get(sessionId);
+  if (!conversation) {
+    conversation = { history: [], lastAccess: Date.now() };
+    conversations.set(sessionId, conversation);
+  } else {
+    conversation.lastAccess = Date.now();
   }
-  const history = conversations.get(sessionId);
+  const history = conversation.history;
 
   let contextInfo = '';
   if (context) {
@@ -170,38 +191,39 @@ app.post('/api/chat', async (req, res) => {
     ? `[상황: ${contextInfo}]\n사용자: "${userMessage}"`
     : `사용자: "${userMessage}"`;
 
-  history.push({ role: 'user', parts: [{ text: userContent }] });
+  const currentUserMessage = { role: 'user', content: userContent };
+  history.push(currentUserMessage);
+  trimHistory(history);
 
-  if (history.length > 20) {
-    history.splice(0, history.length - 20);
-  }
-
-  if (!model) {
+  if (!anthropic) {
+    removePendingUserMessage(history, currentUserMessage);
+    if (!history.length) conversations.delete(sessionId);
     return res.status(503).json({ action: 'chat', message: 'AI 서비스가 설정되지 않았습니다.' });
   }
 
   try {
-    const chat = model.startChat({
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      history: history.slice(0, -1),
+    const result = await anthropic.messages.create({
+      model: CLAUDE_MODEL,
+      max_tokens: 512,
+      system: SYSTEM_PROMPT,
+      messages: [
+        ...history.slice(0, -1),
+        currentUserMessage,
+      ],
     });
+    const assistantText = result.content
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+      .trim();
 
-    const result = await chat.sendMessage(userContent);
-    const assistantText = result.response.text();
-
-    history.push({ role: 'model', parts: [{ text: assistantText }] });
-
-    let parsed;
-    try {
-      const cleaned = assistantText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-      parsed = JSON.parse(cleaned);
-    } catch {
-      parsed = { action: 'chat', message: assistantText };
-    }
-
-    res.json(parsed);
+    history.push({ role: 'assistant', content: assistantText });
+    conversation.lastAccess = Date.now();
+    res.json(parseAssistantJson(assistantText) || { action: 'chat', message: assistantText });
   } catch (err) {
-    console.error('Gemini API 오류:', err.message);
+    removePendingUserMessage(history, currentUserMessage);
+    conversation.lastAccess = Date.now();
+    console.error('Anthropic API 오류:', err.message);
     res.json({
       action: 'chat',
       message: null
@@ -209,12 +231,10 @@ app.post('/api/chat', async (req, res) => {
   }
 });
 
-const speakModel = genAI ? genAI.getGenerativeModel({ model: 'gemini-2.5-flash' }) : null;
-
 app.post('/api/speak', async (req, res) => {
   const { type, context } = req.body;
   if (!type) return res.status(400).json({ error: 'type이 필요합니다.' });
-  if (!speakModel) return res.json({ message: null });
+  if (!anthropic) return res.json({ message: null });
 
   const prompts = {
     greeting: `사용자 이름: ${context?.userName || '사용자'}. 홈 화면 첫 인사를 해주세요. 가고 싶은 곳을 물어보되, 매번 다르고 자연스럽게. 1~2문장. 예시처럼 하지 말고 창의적으로.`,
@@ -243,11 +263,17 @@ app.post('/api/speak', async (req, res) => {
 - 간결하게 (지시된 문장 수 이내로)`;
 
   try {
-    const result = await speakModel.generateContent({
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      contents: [{ role: 'user', parts: [{ text: basePrompt }] }],
+    const result = await anthropic.messages.create({
+      model: CLAUDE_MODEL,
+      max_tokens: 160,
+      system: systemInstruction,
+      messages: [{ role: 'user', content: basePrompt }],
     });
-    const text = result.response.text().trim();
+    const text = result.content
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+      .trim();
     res.json({ message: text });
   } catch (err) {
     console.error('Speak API 오류:', err.message);
@@ -598,12 +624,18 @@ app.post('/api/reset', (req, res) => {
 });
 
 app.get('*', (req, res) => {
-  const distIndex = path.join(PROJECT_ROOT, 'dist', 'index.html');
-  if (existsSync(distIndex)) {
-    res.sendFile(distIndex);
-  } else {
-    res.sendFile(path.join(PROJECT_ROOT, 'index.html'));
+  if (req.path.startsWith('/api/')) {
+    return res.status(404).json({ error: '요청한 API를 찾을 수 없습니다.' });
   }
+  if (
+    ['/server.js', '/package.json', '/.env', '/config.json'].includes(req.path) ||
+    path.extname(req.path)
+  ) {
+    return res.sendStatus(404);
+  }
+  res.sendFile(path.join(PROJECT_ROOT, 'dist', 'index.html'), (error) => {
+    if (error && !res.headersSent) res.sendStatus(404);
+  });
 });
 
 export { app };

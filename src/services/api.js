@@ -12,6 +12,7 @@ async function request(path, options) {
 
 const api = {
     request,
+    health: () => request('/api/health'),
     signup: (body) => request('/api/signup', { method: 'POST', body: JSON.stringify(body) }),
     login: (body) => request('/api/login', { method: 'POST', body: JSON.stringify(body) }),
     me: () => request('/api/me'),

@@ -1,29 +1,46 @@
-# two-beats
-2026 연암 AI 해커톤 · 이박투
+# VoiceMap
 
-## 프로젝트 구조
+시각장애인을 위한 음성 기반 장소 검색 및 길 안내 웹앱입니다.
 
-- `src/react-app.jsx`: React 앱과 화면 컴포넌트
-- `src/services/`: 인증·가족·커뮤니티 API, 지도 검색·경로 유틸리티
-- `src/hooks/`: 음성 입출력과 화면 읽기 접근성 훅
-- `server.js`: 서버 시작 및 포트 바인딩
-- `server/app.js`: Express 설정과 기능별 라우터 연결
-- `server/routes/`: URL, 인증 미들웨어, 컨트롤러 연결
-- `server/controllers/`: 인증·계정 요청 처리
-- `server/db/`: SQLite 어댑터와 스키마 초기화
-- `server/middleware/`: 인증 미들웨어
-- `css/`, `index.html`: 웹 클라이언트 스타일과 진입점
-- `sound-road-map/`: 독립 Expo 모바일 앱
+## 실행
 
-## 웹 서버 실행
-
-프로젝트 루트에서 다음 명령을 실행한 뒤 `http://localhost:3000`을 엽니다.
+필요 패키지는 `npm install`로 설치합니다. 개발 모드는 Vite와 Express를 함께 실행합니다.
 
 ```bash
 npm install
+npm run dev
+```
+
+브라우저에서 `http://localhost:5173`을 엽니다. 프로덕션 빌드와 Express 제공은 다음과 같습니다.
+
+```bash
+npm run build
 npm start
 ```
 
-현재 React 화면은 Babel/React CDN으로 실행하며, 서버는 `css/`, `src/` 경로의 정적 자원을 제공합니다. 서버 API와 DB, 설정 파일은 정적 경로에서 제공하지 않습니다. `/map.html`은 React 앱의 지도 화면으로 이동합니다.
+프로덕션 서버는 `dist/`만 정적으로 제공하며, `server/`, 소스 코드, 설정, 데이터베이스 파일은 정적 공개 경로에 포함되지 않습니다. `GET /api/health`는 서버 연결 여부를 `{ "ok": true }`로 반환합니다.
 
-모바일 앱 실행 방법은 [`sound-road-map/README.md`](./sound-road-map/README.md)를 참고하세요.
+## 환경변수
+
+`.env` 파일 또는 배포 환경의 환경변수로 설정합니다. 비밀키는 저장소에 커밋하지 마세요.
+
+| 변수 | 필수 | 기본값 | 설명 |
+| --- | --- | --- | --- |
+| `ANTHROPIC_API_KEY` | AI 기능 사용 시 | 없음 | Anthropic API 키 |
+| `CLAUDE_MODEL` | 아니요 | `claude-sonnet-5-5` | Anthropic 모델 ID |
+| `ALLOWED_ORIGIN` | 아니요 | 설정 안 함 | 허용할 단일 웹 Origin (예: `https://voicemap.example.com`). 미설정 시 CORS 교차 출처 허용 헤더를 보내지 않습니다. |
+| `PORT` | 아니요 | `3000` | Express 포트 |
+
+인증 및 대화 API 보호에는 `express-rate-limit`, 보안 헤더에는 `helmet`을 사용합니다. `/api/chat`은 IP당 1분에 20회까지 요청할 수 있습니다.
+
+## 정적 파일 노출 확인
+
+서버를 실행한 다음 아래 URL의 응답 코드가 `404`인지 확인합니다. PowerShell에서:
+
+```powershell
+curl.exe -s -o NUL -w "%{http_code}`n" http://localhost:3000/server.js
+curl.exe -s -o NUL -w "%{http_code}`n" http://localhost:3000/package.json
+curl.exe -s -o NUL -w "%{http_code}`n" http://localhost:3000/.env
+```
+
+정상이라면 세 요청 모두 `404`입니다. 페이지 진입은 `/`, 지도 진입 호환 경로는 `/map.html`이며, 클라이언트는 Vite/React 앱입니다.

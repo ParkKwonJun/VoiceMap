@@ -1015,6 +1015,10 @@ function App() {
   const donationTotal = DONATIONS.reduce((sum, donation) => sum + donation.amount, 0);
 
   useEffect(() => {
+    api.health().catch((error) => console.warn('서버 연결 상태를 확인하지 못했습니다.', error));
+  }, []);
+
+  useEffect(() => {
     const token = localStorage.getItem('voicemap_token');
     if (!token) return;
     let active = true;
