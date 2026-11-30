@@ -1,7 +1,4 @@
 node_modules/
 .env
-.env.*
 config.json
-*.db
-*.db-shm
-*.db-wal
+*.db*

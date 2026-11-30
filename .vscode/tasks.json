@@ -1,0 +1,38 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Copy VoiceMap project to Desktop",
+			"type": "shell",
+			"command": "node",
+			"args": [
+				".copy-project.cjs"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
+			"label": "Create orphan main branch",
+			"type": "shell",
+			"command": "C:\\Program Files\\Git\\cmd\\git.exe",
+			"args": [
+				"switch",
+				"--orphan",
+				"main"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
+			"label": "Inspect local main ref",
+			"type": "shell",
+			"command": "C:\\Program Files\\Git\\cmd\\git.exe",
+			"args": [
+				"branch",
+				"-vv"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		}
+	]
+}

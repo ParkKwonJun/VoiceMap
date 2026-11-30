@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VoiceMap — 모바일 프리뷰</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@600;700&display=swap">
+<style>
+  :root {
+    --desk-bg: #1a1c24;
+    --desk-dot: rgba(255,255,255,.045);
+    --phone-chrome: #0e0f13;
+    --phone-side: #191b22;
+    --phone-screen: #fff;
+    --phone-w: 393px;
+    --phone-h: 852px;
+    --phone-radius: 52px;
+    --bar-h: 48px;
+    --ui-fg: rgba(255,255,255,.85);
+    --ui-muted: rgba(255,255,255,.4);
+    --ui-surface: rgba(255,255,255,.07);
+    --ui-border: rgba(255,255,255,.1);
+    --accent: #6366f1;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0 }
+
+  html, body {
+    height: 100%;
+    background: var(--desk-bg);
+    color: var(--ui-fg);
+    font-family: 'Inter', system-ui, sans-serif;
+    overflow: hidden;
+  }
+
+  /* Dot-grid desktop background */
+  body {
+    background-image:
+      radial-gradient(circle at 50% 0%, rgba(99,102,241,.18) 0%, transparent 60%),
+      radial-gradient(var(--desk-dot) 1px, transparent 1px);
+    background-size: 100% 100%, 28px 28px;
+  }
+
+  /* ── TOP BAR ── */
+  .topbar {
+    position: fixed; top: 0; left: 0; right: 0; height: var(--bar-h);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 24px;
+    background: rgba(14,15,19,.72);
+    backdrop-filter: blur(20px);
+    border-bottom: 1px solid var(--ui-border);
+    z-index: 100;
+  }
+  .topbar-logo {
+    display: flex; align-items: center; gap: 10px;
+    font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 15px;
+  }
+  .topbar-logo-icon {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: linear-gradient(135deg, #6366f1, #4f46e5);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .topbar-controls {
+    display: flex; align-items: center; gap: 8px;
+  }
+  .ctrl-btn {
+    display: flex; align-items: center; gap: 6px;
+    padding: 6px 12px;
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-border);
+    border-radius: 8px;
+    color: var(--ui-fg); font-size: 12px; font-weight: 500;
+    cursor: pointer; transition: background .15s, border-color .15s;
+  }
+  .ctrl-btn:hover { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.18) }
+  .ctrl-btn.active { background: rgba(99,102,241,.25); border-color: rgba(99,102,241,.5); color: #a5b4fc }
+  .ctrl-btn svg { flex-shrink: 0 }
+  .divider { width: 1px; height: 20px; background: var(--ui-border) }
+
+  /* Device size chips */
+  .size-chip {
+    padding: 5px 10px;
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-border);
+    border-radius: 6px;
+    color: var(--ui-muted); font-size: 11px; font-weight: 600;
+    cursor: pointer; transition: all .15s; letter-spacing: .02em;
+  }
+  .size-chip.active { background: rgba(99,102,241,.2); border-color: rgba(99,102,241,.45); color: #a5b4fc }
+
+  /* ── STAGE ── */
+  .stage {
+    position: fixed; inset: 0; top: var(--bar-h);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+  }
+
+  /* ── PHONE SHELL ── */
+  .phone-wrap {
+    position: relative;
+    transform-origin: center center;
+    transition: transform .35s cubic-bezier(.4,0,.2,1);
+  }
+  .phone {
+    position: relative;
+    width: var(--phone-w);
+    height: var(--phone-h);
+    border-radius: var(--phone-radius);
+    background: var(--phone-chrome);
+    box-shadow:
+      0 0 0 1px rgba(255,255,255,.12),
+      0 0 0 2px rgba(0,0,0,.8),
+      0 60px 120px rgba(0,0,0,.7),
+      0 20px 40px rgba(0,0,0,.5),
+      inset 0 1px 0 rgba(255,255,255,.08);
+  }
+
+  /* Sides gradient shine */
+  .phone::before {
+    content: '';
+    position: absolute; inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(145deg,
+      rgba(255,255,255,.07) 0%,
+      transparent 40%,
+      transparent 60%,
+      rgba(255,255,255,.04) 100%);
+    pointer-events: none; z-index: 10;
+  }
+
+  /* Physical buttons */
+  .btn-vol-up, .btn-vol-down, .btn-power, .btn-silent {
+    position: absolute;
+    background: var(--phone-side);
+    border-radius: 3px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 1px 2px rgba(0,0,0,.5);
+  }
+  .btn-silent  { left: -3px; top: 112px; width: 3px; height: 32px; border-radius: 2px 0 0 2px }
+  .btn-vol-up  { left: -3px; top: 164px; width: 3px; height: 56px; border-radius: 2px 0 0 2px }
+  .btn-vol-down{ left: -3px; top: 232px; width: 3px; height: 56px; border-radius: 2px 0 0 2px }
+  .btn-power   { right: -3px; top: 180px; width: 3px; height: 72px; border-radius: 0 2px 2px 0 }
+
+  /* Screen bezel */
+  .screen-bezel {
+    position: absolute;
+    inset: 6px;
+    border-radius: calc(var(--phone-radius) - 6px);
+    background: #000;
+    overflow: hidden;
+  }
+
+  /* Dynamic island */
+  .dynamic-island {
+    position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+    width: 120px; height: 36px;
+    background: #000;
+    border-radius: 20px;
+    z-index: 20;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.04);
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+  }
+  .island-cam {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: #0a0a0a;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.06), inset 0 0 4px rgba(99,102,241,.3);
+    position: relative;
+  }
+  .island-cam::after {
+    content: ''; position: absolute; inset: 3px; border-radius: 50%;
+    background: rgba(99,102,241,.5);
+  }
+  .island-sensor {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #111;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.04);
+  }
+
+  /* Status bar */
+  .status-bar {
+    position: absolute; top: 0; left: 0; right: 0;
+    height: 56px;
+    display: flex; align-items: flex-end; justify-content: space-between;
+    padding: 0 28px 10px;
+    z-index: 15; pointer-events: none;
+    color: rgba(255,255,255,.9); font-size: 13px; font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .status-time { letter-spacing: -.01em }
+  .status-icons { display: flex; align-items: center; gap: 6px }
+
+  /* Iframe */
+  .app-frame {
+    position: absolute; inset: 0;
+    border: none; width: 100%; height: 100%;
+    border-radius: inherit;
+  }
+
+  /* Home indicator */
+  .home-indicator {
+    position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
+    width: 134px; height: 5px; border-radius: 3px;
+    background: rgba(255,255,255,.35);
+    z-index: 20; pointer-events: none;
+  }
+
+  /* Reflection overlay */
+  .screen-reflection {
+    position: absolute; inset: 0; border-radius: inherit;
+    background: linear-gradient(160deg, rgba(255,255,255,.04) 0%, transparent 35%);
+    pointer-events: none; z-index: 25;
+  }
+
+  /* ── ROTATE ANIMATION ── */
+  .phone-wrap.landscape {
+    transform: rotate(-90deg);
+  }
+  .phone-wrap.landscape .status-bar {
+    transform: rotate(90deg);
+  }
+
+  /* ── SCALE HINT ── */
+  .scale-badge {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    padding: 6px 14px;
+    background: rgba(14,15,19,.8); backdrop-filter: blur(12px);
+    border: 1px solid var(--ui-border);
+    border-radius: 100px;
+    font-size: 11px; color: var(--ui-muted); font-weight: 500;
+    pointer-events: none; transition: opacity .3s;
+    white-space: nowrap;
+  }
+
+  /* ── REFRESH OVERLAY ── */
+  .refresh-hint {
+    position: fixed; bottom: 54px; left: 50%; transform: translateX(-50%);
+    padding: 8px 16px;
+    background: rgba(99,102,241,.18); backdrop-filter: blur(12px);
+    border: 1px solid rgba(99,102,241,.3);
+    border-radius: 100px;
+    font-size: 12px; color: #a5b4fc; font-weight: 500;
+    display: flex; align-items: center; gap: 8px;
+    opacity: 0; transition: opacity .3s;
+    pointer-events: none;
+  }
+  .refresh-hint.show { opacity: 1 }
+</style>
+</head>
+<body>
+
+<!-- TOP BAR -->
+<div class="topbar">
+  <div class="topbar-logo">
+    <div class="topbar-logo-icon">
+      <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="#fff" stroke-width="2">
+        <path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/>
+        <path d="M19 10v2a7 7 0 01-14 0v-2"/>
+      </svg>
+    </div>
+    VoiceMap 프리뷰
+  </div>
+  <div class="topbar-controls">
+    <button class="size-chip active" data-scale="1" onclick="setScale(1, this)">100%</button>
+    <button class="size-chip" data-scale="0.8" onclick="setScale(0.8, this)">80%</button>
+    <button class="size-chip" data-scale="0.65" onclick="setScale(0.65, this)">65%</button>
+    <div class="divider"></div>
+    <button class="ctrl-btn" id="rotateBtn" onclick="toggleRotate()">
+      <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+        <polyline points="1 4 1 10 7 10"/>
+        <path d="M3.51 15a9 9 0 102.13-9.36L1 10"/>
+      </svg>
+      새로고침
+    </button>
+  </div>
+</div>
+
+<!-- STAGE -->
+<div class="stage" id="stage">
+  <div class="phone-wrap" id="phoneWrap">
+    <div class="phone">
+      <!-- Physical buttons -->
+      <div class="btn-silent"></div>
+      <div class="btn-vol-up"></div>
+      <div class="btn-vol-down"></div>
+      <div class="btn-power"></div>
+
+      <!-- Screen -->
+      <div class="screen-bezel">
+        <!-- Dynamic Island -->
+        <div class="dynamic-island">
+          <div class="island-sensor"></div>
+          <div class="island-cam"></div>
+        </div>
+
+        <!-- Status bar -->
+        <div class="status-bar">
+          <span class="status-time" id="statusTime">9:41</span>
+          <span class="status-icons">
+            <!-- Signal -->
+            <svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor">
+              <rect x="0" y="8" width="2.5" height="4" rx=".6" opacity=".4"/>
+              <rect x="3.5" y="5.5" width="2.5" height="6.5" rx=".6" opacity=".6"/>
+              <rect x="7" y="3" width="2.5" height="9" rx=".6" opacity=".8"/>
+              <rect x="10.5" y=".5" width="2.5" height="11.5" rx=".6"/>
+            </svg>
+            <!-- WiFi -->
+            <svg width="15" height="11" viewBox="0 0 15 11" fill="currentColor">
+              <path d="M7.5 8.5a1 1 0 110 2 1 1 0 010-2z"/>
+              <path d="M4.5 6.2a4.2 4.2 0 016 0" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" opacity=".8"/>
+              <path d="M2 3.8A7.4 7.4 0 0113 3.8" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" opacity=".5"/>
+            </svg>
+            <!-- Battery -->
+            <svg width="25" height="12" viewBox="0 0 25 12" fill="none">
+              <rect x=".5" y=".5" width="21" height="11" rx="3.5" stroke="currentColor" stroke-opacity=".35"/>
+              <rect x="1.5" y="1.5" width="17" height="9" rx="2.5" fill="currentColor"/>
+              <path d="M23 4v4a2 2 0 000-4z" fill="currentColor" opacity=".4"/>
+            </svg>
+          </span>
+        </div>
+
+        <!-- App iframe -->
+        <iframe
+          class="app-frame"
+          id="appFrame"
+          src="map.html"
+          title="VoiceMap App"
+          allow="microphone; geolocation"
+        ></iframe>
+
+        <!-- Reflection -->
+        <div class="screen-reflection"></div>
+      </div>
+
+      <!-- Home indicator -->
+      <div class="home-indicator"></div>
+    </div>
+  </div>
+</div>
+
+<div class="scale-badge" id="scaleBadge">393 × 852 · iPhone 15 Pro</div>
+<div class="refresh-hint" id="refreshHint">
+  <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 102.13-9.36L1 10"/></svg>
+  새로고침 완료
+</div>
+
+<script>
+  // ── 시계 ──
+  function tick() {
+    var d = new Date();
+    var h = d.getHours(), m = d.getMinutes();
+    document.getElementById('statusTime').textContent =
+      h + ':' + (m < 10 ? '0' : '') + m;
+  }
+  tick(); setInterval(tick, 10000);
+
+  // ── 스케일 ──
+  var currentScale = 1;
+
+  function setScale(s, btn) {
+    currentScale = s;
+    document.getElementById('phoneWrap').style.transform = 'scale(' + s + ')';
+    document.querySelectorAll('.size-chip').forEach(function(c) { c.classList.remove('active') });
+    btn.classList.add('active');
+  }
+
+  function fitToStage() {
+    var stage = document.getElementById('stage');
+    var stageH = stage.offsetHeight - 48;
+    var stageW = stage.offsetWidth - 48;
+    var phoneH = 852, phoneW = 393;
+    var scaleH = stageH / phoneH;
+    var scaleW = stageW / phoneW;
+    var s = Math.min(scaleH, scaleW, 1);
+    s = Math.round(s * 20) / 20;
+    document.getElementById('phoneWrap').style.transform = 'scale(' + s + ')';
+    // 버튼 활성화 업데이트
+    document.querySelectorAll('.size-chip').forEach(function(c) {
+      c.classList.toggle('active', parseFloat(c.dataset.scale) === s);
+    });
+    currentScale = s;
+  }
+
+  // 초기 자동 맞춤
+  window.addEventListener('load', function() {
+    var stageH = document.getElementById('stage').offsetHeight - 48;
+    if (stageH < 852) fitToStage();
+  });
+  window.addEventListener('resize', fitToStage);
+
+  // ── 새로고침 ──
+  function toggleRotate() {
+    var frame = document.getElementById('appFrame');
+    frame.src = frame.src; // reload
+    var hint = document.getElementById('refreshHint');
+    hint.classList.add('show');
+    setTimeout(function() { hint.classList.remove('show') }, 1800);
+  }
+</script>
+</body>
+</html>
