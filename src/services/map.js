@@ -1,3 +1,5 @@
+import { getStorageItem, setStorageItem } from '../utils/storage.js';
+
 const NEARBY = {
     '편의점': 'convenience store', '카페': 'cafe', '커피': 'cafe', '약국': 'pharmacy',
     '병원': 'hospital', '화장실': 'toilet', '은행': 'bank', '주유소': 'gas station',
@@ -17,11 +19,18 @@ const NEARBY = {
 
   function correctSpeech(value) {
     let result = String(value || '').replace(/\s+/g, ' ').trim();
-    result = result.replace(/앳|골뱅이/g, '@').replace(/닷컴/g, '.com')
-      .replace(/닷넷/g, '.net').replace(/닷케이알/g, '.kr')
-      .replace(/닷씨오닷케이알/g, '.co.kr');
     Object.keys(CORRECTIONS).forEach((wrong) => { result = result.replaceAll(wrong, CORRECTIONS[wrong]); });
     return result;
+  }
+
+  function correctEmailSpeech(value) {
+    return String(value || '').replace(/\s+/g, '')
+      .replace(/앳|골뱅이/g, '@')
+      .replace(/닷씨오닷케이알/g, '.co.kr')
+      .replace(/닷컴/g, '.com')
+      .replace(/닷넷/g, '.net')
+      .replace(/닷케이알/g, '.kr')
+      .replace(/점/g, '.');
   }
 
   function distance(lat1, lng1, lat2, lng2) {
@@ -46,7 +55,7 @@ const NEARBY = {
   function fixWithHistory(query) {
     const corrected = correctSpeech(query);
     try {
-      const history = JSON.parse(localStorage.getItem('voicemap_search_history') || '[]');
+      const history = JSON.parse(getStorageItem('voicemap_search_history', '[]'));
       const normalized = corrected.replace(/\s/g, '').toLowerCase();
       const match = history.find((item) => {
         const old = item.replace(/\s/g, '').toLowerCase();
@@ -60,9 +69,9 @@ const NEARBY = {
 
   function saveSearch(query) {
     try {
-      const previous = JSON.parse(localStorage.getItem('voicemap_search_history') || '[]');
+      const previous = JSON.parse(getStorageItem('voicemap_search_history', '[]'));
       const history = [query, ...previous.filter((item) => item !== query)].slice(0, 20);
-      localStorage.setItem('voicemap_search_history', JSON.stringify(history));
+      setStorageItem('voicemap_search_history', JSON.stringify(history));
     } catch (error) {
       console.error('검색 기록을 저장하지 못했습니다.', error);
     }
@@ -124,4 +133,4 @@ const NEARBY = {
     return `${name || '앞으로'} 방향으로 직진하세요.${distanceText}`;
   }
 
-export { NEARBY, CORRECTIONS, correctSpeech, distance, formatDistance, formatTime, fixWithHistory, saveSearch, searchPlaces, getRoute, instructionFor };
+export { NEARBY, CORRECTIONS, correctSpeech, correctEmailSpeech, distance, formatDistance, formatTime, fixWithHistory, saveSearch, searchPlaces, getRoute, instructionFor };

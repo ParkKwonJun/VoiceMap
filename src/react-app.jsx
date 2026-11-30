@@ -1,9 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import api from './services/api.js';
 import useVoiceSpeech from './hooks/useSpeech.js';
 import useAccessibilityScan from './hooks/useAccessibilityScan.js';
 import * as mapTools from './services/map.js';
 import { calcDist } from './utils/geo.ts';
+import { getStorageItem, removeStorageItem, setStorageItem } from './utils/storage.js';
+import { interpretYesNo } from './utils/voiceIntent.js';
+const SAFETY_NOTICE = '이 앱은 보조 수단이며 지팡이, 안내견, 주변 소리를 대체하지 않습니다.';
 const DONATIONS = [
   { date: '2026.11.15', org: '시각장애인 복지관', purpose: '점자블록 보수 지원', amount: 500000 },
   { date: '2026.10.20', org: '안내견 양성 기관', purpose: '안내견 훈련 지원', amount: 400000 },
@@ -17,6 +20,16 @@ const PLANS = [
 
 function speakFallback(type, context, fallback) {
   return api.speak({ type, context }).then((result) => result.message || fallback).catch(() => fallback);
+}
+
+async function listenYesNo(speech) {
+  while (true) {
+    const answer = await speech.listen();
+    if (!answer) return null;
+    const choice = interpretYesNo(answer);
+    if (choice) return choice;
+    await speech.speak('네 또는 아니요로 말씀해주세요.');
+  }
 }
 
 function usePortalState(initialScreen) {
@@ -67,102 +80,64 @@ function Field({ label, ...props }) {
   return <div className="input-group"><label>{label}</label><input {...props} /></div>;
 }
 
-function SignupScreen({ onAuthenticated, onGuardian, speech, onMessage }) {
-  const [mode, setMode] = useState('signup');
+function SignupScreen({ identity, onAuthenticated, onGuardian, speech, startupError }) {
   const [step, setStep] = useState(0);
-  const [name, setName] = useState(localStorage.getItem('voicemap_last_name') || '');
-  const [email, setEmail] = useState(localStorage.getItem('voicemap_last_email') || '');
-  const [password, setPassword] = useState('');
+  const [name, setName] = useState(identity.name || '');
+  const [email, setEmail] = useState(identity.email || '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const prompt = step === 0 ? '먼저 이름을 입력해주세요.' : '이메일은 선택 사항입니다.';
 
-  const prompt = useMemo(() => {
-    if (mode === 'login') return `${name || '사용자'}님, 이메일과 비밀번호로 로그인해주세요.`;
-    return ['안녕하세요! 이름을 말씀해주세요.', '이메일 주소를 말씀해주세요.', '비밀번호를 설정해주세요.'][step];
-  }, [email, mode, name, step]);
-
-  async function submit(event) {
-    event?.preventDefault();
+  async function finishSignup(emailValue) {
     setError('');
-    if (mode === 'login') {
-      if (!email.trim() || !password) { setError('이메일과 비밀번호를 입력해주세요.'); return; }
-      setBusy(true);
-      try { onAuthenticated(await api.login({ email: email.trim(), password })); }
-      catch (err) { setError(err.message); }
-      finally { setBusy(false); }
-      return;
-    }
-    if (step === 0) {
-      if (name.trim().length < 2) { setError('이름은 2글자 이상 입력해주세요.'); return; }
-      setName(name.trim());
-      setStep(1);
-      return;
-    }
-    if (step === 1) {
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError('올바른 이메일 형식을 입력해주세요.'); return; }
-      setEmail(email.trim());
-      setStep(2);
-      return;
-    }
-    if (password.length < 4) { setError('비밀번호는 4자 이상이어야 합니다.'); return; }
+    const trimmedEmail = emailValue.trim();
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) { setError('올바른 이메일 형식을 입력해주세요.'); return; }
     setBusy(true);
-    try { onAuthenticated(await api.signup({ name: name.trim(), email: email.trim(), password })); }
+    try {
+      const guestId = getStorageItem('voicemap_guest_id') || undefined;
+      const result = await api.guest({ name: name.trim(), email: trimmedEmail || undefined, guestId });
+      await onAuthenticated(result, { name: name.trim(), email: trimmedEmail });
+    }
     catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
 
-  async function voiceFill() {
-    const text = mapTools.correctSpeech(await speech.listen());
-    if (!text) return;
-    if (mode === 'login') {
-      setPassword(text.replace(/\s/g, ''));
+  async function submit(event) {
+    event?.preventDefault();
+    setError('');
+    if (step === 0) {
+      if (name.trim().length < 2) { setError('이름은 2글자 이상 입력해주세요.'); return; }
+      setName(name.trim());
+      setStep(1);
+      speech.speak('이메일은 선택 사항입니다. 입력하지 않고 건너뛰어도 됩니다.');
       return;
     }
-    if (step === 0) setName(text);
-    if (step === 1) setEmail(text.replace(/\s/g, ''));
-    if (step === 2) setPassword(text.replace(/\s/g, ''));
+    return finishSignup(email);
   }
 
-  const toggleMode = () => {
-    const nextMode = mode === 'login' ? 'signup' : 'login';
-    setMode(nextMode);
-    setError('');
-    setPassword('');
-    setStep(0);
-    if (nextMode === 'login' && (!email || !name)) {
-      setName('');
-      setEmail('');
-    }
-  };
-
-  useEffect(() => {
-    let active = true;
-    speakFallback(mode === 'login' ? 'signup_password' : ['signup_welcome', 'signup_email', 'signup_password'][step],
-      { userName: name }, prompt).then((text) => {
-        if (!active) return;
-        onMessage(text);
-        speech.speak(text);
-      });
-    return () => { active = false; };
-  }, [mode, onMessage, prompt, speech.speak, step]);
+  async function voiceFill() {
+    await speech.speak(step === 0 ? '이름을 말씀해주세요.' : '이메일 주소를 말씀해주세요. 이메일 입력은 선택 사항입니다.');
+    const spoken = await speech.listen();
+    if (!spoken) return;
+    if (step === 0) setName(mapTools.correctSpeech(spoken));
+    else setEmail(mapTools.correctEmailSpeech(spoken));
+  }
 
   return (
     <section className="screen active" id="signupScreen">
       <div className="signup-logo" aria-hidden="true">♫</div>
       <h1 className="signup-title">VoiceMap</h1>
-      <p className="signup-sub">{mode === 'login' ? '음성 AI가 로그인을 도와드릴게요' : '음성 AI가 회원가입을 도와드릴게요'}</p>
-      <div className="ai-bubble"><span className="ai-icon">AI</span><span>{error || prompt}</span></div>
+      <p className="signup-sub">이름만 입력해도 시작할 수 있어요</p>
+      <div className="ai-bubble" role="status" aria-live="polite"><span className="ai-icon">AI</span><span>{error || startupError || prompt}</span></div>
       <form className="signup-form" onSubmit={submit}>
-        {mode === 'signup' && step === 0 && <Field label="이름" value={name} onChange={(e) => setName(e.target.value)} placeholder="이름을 입력하세요" autoComplete="name" />}
-        {(mode === 'login' || step === 1 || step === 2) && <Field label="이메일" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="이메일을 입력하세요" autoComplete="email" />}
-        {(mode === 'login' || step === 2) && <Field label="비밀번호" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="비밀번호를 입력하세요" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} />}
-        {mode === 'signup' && step === 1 && <div className="signup-sub">이메일로 로그인할 수 있도록 정확히 입력해주세요.</div>}
+        {step === 0 && <Field label="이름" value={name} onChange={(e) => setName(e.target.value)} placeholder="이름을 입력하세요" autoComplete="name" />}
+        {step === 1 && <Field label="이메일 (선택)" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="이메일을 입력하세요" autoComplete="email" />}
         <button className={`signup-mic ${speech.listening ? 'listening' : ''}`} type="button" onClick={voiceFill} aria-label="음성 입력">🎙</button>
-        <button className="btn-primary" type="submit" disabled={busy}>{busy ? '처리 중...' : mode === 'login' ? '로그인' : step < 2 ? '다음' : '가입하기'}</button>
+        <button className="btn-primary" type="submit" disabled={busy}>{busy ? '처리 중...' : step === 0 ? '다음' : '시작하기'}</button>
       </form>
-      <button type="button" className="link-btn" onClick={toggleMode}>{mode === 'login' ? '처음이신가요? 새로 가입하기' : '이미 계정이 있으신가요? 로그인'}</button>
+      {step === 1 && <button type="button" className="link-btn" disabled={busy} onClick={() => { setEmail(''); finishSignup(''); }}>이메일 없이 계속</button>}
       <button type="button" className="guardian-entry" onClick={onGuardian}><span className="guardian-entry-q">가족이나 지인이신가요?</span><span className="guardian-entry-a">가족·지인 로그인 ›</span></button>
-      {speech.speechError && <p role="status" className="guardian-error">{speech.speechError}</p>}
+      {speech.speechError && <p role="status" aria-live="polite" className="guardian-error">{speech.speechError}</p>}
     </section>
   );
 }
@@ -171,7 +146,8 @@ function Sidebar({ open, user, unread, onClose, onNavigate, scanRef, scanning, o
   const items = [
     ['home', '⌂', '홈'], ['map', '▧', '지도'], ['family', '♧', '가족 연동'],
     ['community', '☏', '커뮤니티'], ['subscribe', '☆', '구독'], ['settings', '⚙', '설정'],
-    ['donate', '♡', '후원하기'], ['about', 'ⓘ', '앱 정보'],
+    // ['donate', '♡', '후원하기'],
+    ['about', 'ⓘ', '앱 정보'],
   ];
   return (
     <>
@@ -199,7 +175,7 @@ function Sidebar({ open, user, unread, onClose, onNavigate, scanRef, scanning, o
   );
 }
 
-function HomePage({ user, onNavigate, onVoice, onSOS, voice, donationAmount, onDonation, onScan }) {
+function HomePage({ user, onNavigate, onVoice, onHelp, onSOS, voice, startupError, donationAmount, onDonation, onScan }) {
   return (
     <section className="screen active" id="homeScreen">
       <div className="home-header">
@@ -208,7 +184,7 @@ function HomePage({ user, onNavigate, onVoice, onSOS, voice, donationAmount, onD
       </div>
       <div className="home-greeting">{user.name ? `${user.name}님, 안녕하세요!` : '안녕하세요!'}</div>
       <div className="home-sub">어디로 안내해 드릴까요?</div>
-      <div className="voice-status" aria-live="polite">{voice.listening ? '듣고 있어요...' : voice.speechError || ' '}</div>
+      <div className="voice-status" aria-live="polite">{startupError || (voice.listening ? '듣고 있어요...' : voice.speechError || ' ')}</div>
       <div className="voice-btn-wrap">
         <button className={`voice-btn ${voice.listening ? 'listening' : ''}`} onClick={onVoice} aria-label={voice.listening ? '음성 입력 중지' : '음성 대화 시작'}>🎙</button>
         <div className="voice-btn-ring" />
@@ -224,6 +200,7 @@ function HomePage({ user, onNavigate, onVoice, onSOS, voice, donationAmount, onD
         <div className="donation-text"><div className="donation-title">소리길이 이 정도로 후원했어요!</div><div className="donation-amount">₩{donationAmount.toLocaleString()}</div></div>
         <div className="donation-more">후원 내역 보기 ›</div>
       </button>
+      <button type="button" className="help-request-btn" onClick={onHelp}>도움 요청</button>
       <button className="link-btn" data-scan-ignore onClick={onScan}>화면 읽기</button>
     </section>
   );
@@ -249,7 +226,7 @@ function densifyRoutePoints(points) {
   return dense;
 }
 
-function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavigationState, onNotify, onSaveRoute, onSavePlace, onMessage, voice, speech, target, clearTarget, initialQuery, clearPendingSearch }) {
+function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavigationState, onNotify, onSaveRoute, onSavePlace, onMessage, onHelp, voice, speech, target, clearTarget, initialQuery, clearPendingSearch }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const locMarkerRef = useRef(null);
@@ -442,8 +419,7 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
       mapRef.current.setView([first.lat, first.lng], 16);
       onMessage(`${first.name}을(를) 찾았습니다.${first.distance != null ? ` 현재 위치에서 약 ${mapTools.formatDistance(first.distance)}입니다.` : ''}`);
       if (response.category && location) {
-        await speech.speak(`${response.category} 중 가장 가까운 ${first.name}을(를) 찾았습니다. 길 안내를 시작합니다.`);
-        await calculateRoute(first);
+        await speech.speak(`${response.category} 중 가장 가까운 ${first.name}을(를) 찾았습니다. 지도 결과에서 안내 시작을 눌러주세요.`);
       }
     } catch (error) {
       setMapStatus(error.message);
@@ -753,13 +729,14 @@ function MapPage({ onBack, onScan, scanning, location, onLocationUpdate, onNavig
           <div className="nav-panel visible">
             <div className="nav-panel-header"><div className="nav-dest">{navigation.destination.name}</div><button className="nav-close" onClick={stopNavigation} aria-label="안내 종료">×</button></div>
             <div className="nav-stats"><div className="nav-stat"><div className="nav-stat-label">남은 거리</div><div className="nav-stat-value">{mapTools.formatDistance(location ? mapTools.distance(location.lat, location.lng, navigation.destination.lat, navigation.destination.lng) : navigation.distance)}</div></div><div className="nav-stat"><div className="nav-stat-label">예상 시간</div><div className="nav-stat-value">{mapTools.formatTime(navigation.duration)}</div></div></div>
-            <div className="nav-instruction"><span aria-hidden="true">↗</span><div className="nav-step-text">{step?.instruction || '경로를 따라 이동하세요.'}</div><button type="button" className="link-btn" onClick={() => speech.speak(step?.instruction || '경로를 따라 이동하세요.')}>다시 듣기</button></div>
+            <div className="nav-instruction"><span aria-hidden="true">↗</span><div className="nav-step-text" aria-live="polite">{step?.instruction || '경로를 따라 이동하세요.'}</div><button type="button" className="link-btn" onClick={() => speech.speak(step?.instruction || '경로를 따라 이동하세요.')}>다시 듣기</button></div>
             <div className="nav-bottom-row"><div className="nav-safety">점자블록 경로 우선 안내 중</div><button className="nav-save-btn" onClick={() => onSavePlace(navigation.destination)}>☆ 즐겨찾기</button></div>
             <div className="nav-hint">화면을 세 번 터치하면 AI 도우미를 호출합니다</div>
             {navigation.steps.length > 1 && <div className="nav-bottom-row"><button className="link-btn" onClick={() => { const previous = Math.max(0, stepIndexRef.current - 1); stepIndexRef.current = previous; setStepIndex(previous); }}>이전 안내</button><button className="link-btn" onClick={() => { const next = Math.min(stepIndexRef.current + 1, navigation.steps.length - 1); stepIndexRef.current = next; setStepIndex(next); speech.speak(navigation.steps[next].instruction); }}>다음 안내</button></div>}
           </div>
         )}
       </div>
+      <button type="button" className="help-request-btn map-help-request" onClick={onHelp}>도움 요청</button>
     </section>
   );
 }
@@ -928,11 +905,11 @@ function ProfilePage({ user, onUpdate, onBack, speech, onNavigate, onSetTarget, 
         <div className="settings-row"><div style={{ flex: 1 }}><div className="settings-row-label">이메일</div><input className="profile-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div></div>
         <div className="settings-row"><button className="btn-primary" onClick={save}>저장</button></div>
       </div></div>
-      <div className="settings-section"><div className="settings-section-title">비밀번호 변경</div><div className="settings-card">
+      {!user.isGuest && <div className="settings-section"><div className="settings-section-title">비밀번호 변경</div><div className="settings-card">
         <div className="settings-row"><div style={{ flex: 1 }}><div className="settings-row-label">현재 비밀번호</div><input className="profile-input" type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></div></div>
         <div className="settings-row"><div style={{ flex: 1 }}><div className="settings-row-label">새 비밀번호</div><input className="profile-input" type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></div></div>
         <div className="settings-row"><button className="btn-primary" onClick={changePassword}>비밀번호 변경</button></div>
-      </div></div>
+      </div></div>}
       <div className="settings-section"><div className="settings-section-title">즐겨찾기 장소</div><div className="settings-card">
         {places.length ? places.map((place) => <div className="profile-place-card" key={place.id} onClick={() => navigateTo(place)}><div><div className="profile-place-name">{place.icon === 'home' ? '🏠' : place.icon === 'work' ? '🏢' : '⭐'} {place.name}</div><div className="profile-place-addr">{place.address}</div></div><button className="profile-place-del" aria-label="즐겨찾기 삭제" onClick={(event) => { event.stopPropagation(); removePlace(place); }}>삭제</button></div>) : <div className="family-empty">저장된 장소가 없습니다</div>}
       </div></div>
@@ -946,7 +923,8 @@ function ProfilePage({ user, onUpdate, onBack, speech, onNavigate, onSetTarget, 
 function SettingsPage({ onBack, settings, setSettings, onLogout, locationSharing, onLocationSharing, onScan, scanning }) {
   const toggles = [
     ['voiceEnabled', '음성 안내', '음성 안내를 켜거나 끕니다.'],
-    ['autoListen', '자동 음성 대화', '안내 후 자동으로 음성을 듣습니다.'],
+    ['notificationsEnabled', '알림', '앱 알림을 새로고침하고 확인합니다.'],
+    ['periodicCheckIn', '50초마다 주기적 말걸기', '기본값은 꺼짐이며, 켜면 홈과 지도에서 음성으로 확인합니다.'],
     ['locationSharing', '위치 공유', '가족에게 현재 위치를 공유합니다.'],
   ];
   return (
@@ -992,15 +970,15 @@ function CommunityPage({ user, onBack, onScan, scanning, speech, onMessage }) {
     if (!spoken) return;
     setText(spoken);
     await speech.speak(`“${spoken}” 이렇게 올릴까요?`);
-    const answer = await speech.listen();
-    if (/네|예|맞|응|좋|그래/.test(answer)) {
+    const answer = await listenYesNo(speech);
+    if (answer === 'yes') {
       try {
         const saved = await api.createPost({ author: user.name, text: spoken });
         setPosts((previous) => [saved, ...previous]);
         setView('list');
         onMessage('게시글을 올렸습니다.');
       } catch (err) { setError(err.message); }
-    }
+    } else if (answer === 'no') speech.speak('게시를 취소했습니다.');
   }
   return (
     <section className="screen active" id="communityScreen">
@@ -1023,11 +1001,11 @@ function CommunityPage({ user, onBack, onScan, scanning, speech, onMessage }) {
 }
 
 function SubscribePage({ onBack, onScan, scanning, speech }) {
-  const [plan, setPlan] = useState(localStorage.getItem('voicemap_plan') || 'free');
+  const [plan, setPlan] = useState(getStorageItem('voicemap_plan', 'free'));
   const [currentPlanName, setCurrentPlanName] = useState(PLANS.find((item) => item.id === plan)?.name || '무료');
   function choose(selected) {
     if (selected.id === plan) { speech.speak(`이미 ${selected.name} 플랜을 이용 중입니다.`); return; }
-    localStorage.setItem('voicemap_plan', selected.id);
+    setStorageItem('voicemap_plan', selected.id);
     setPlan(selected.id);
     setCurrentPlanName(selected.name);
     speech.speak(selected.id === 'free' ? '무료 플랜으로 변경했습니다.' : `${selected.name} 구독을 시작했습니다. 감사합니다!`);
@@ -1079,7 +1057,7 @@ function DonationHistoryPage({ onBack, onScan, scanning, speech }) {
 
 function GuardianPage({ onBack, speech, onCommunity }) {
   const [accounts, setAccounts] = useState(() => {
-    try { const data = JSON.parse(localStorage.getItem('voicemap_guardians') || '[]'); return Array.isArray(data) ? data : []; } catch { return []; }
+    try { const data = JSON.parse(getStorageItem('voicemap_guardians', '[]')); return Array.isArray(data) ? data : []; } catch { return []; }
   });
   const [mode, setMode] = useState(accounts.length ? 'login' : 'signup');
   const [current, setCurrent] = useState(null);
@@ -1104,7 +1082,7 @@ function GuardianPage({ onBack, speech, onCommunity }) {
         const account = { name: form.name.trim(), email: form.email.trim().toLowerCase(), pwHash: await hash(form.password), linkEmail: form.linkEmail.trim(), relation: form.relation.trim() };
         const next = [...accounts, account];
         setAccounts(next);
-        localStorage.setItem('voicemap_guardians', JSON.stringify(next));
+        setStorageItem('voicemap_guardians', JSON.stringify(next));
         setCurrent(account);
         speech.speak(`${account.name}님, 가족·지인 가입이 완료되었어요.`);
       } else {
@@ -1150,12 +1128,33 @@ function timeAgo(timestamp) {
   return `${Math.floor(hours / 24)}일 전`;
 }
 
+function readStoredIdentity() {
+  return {
+    name: getStorageItem('voicemap_last_name', '') || '',
+    email: getStorageItem('voicemap_last_email', '') || '',
+    guestId: getStorageItem('voicemap_guest_id', '') || '',
+  };
+}
+
+function createGuestId() {
+  if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  window.crypto.getRandomValues(bytes);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 function App() {
+  const [identity, setIdentity] = useState(readStoredIdentity);
   const requestedScreen = new URLSearchParams(window.location.search).get('screen') === 'map' ? 'mapScreen' : 'homeScreen';
+  const initialScreen = identity.name ? requestedScreen : 'signupScreen';
   const [user, setUser] = useState({ id: null, name: '', email: '' });
   const [authenticated, setAuthenticated] = useState(false);
+  const [hasStarted, setHasStarted] = useState(false);
+  const [startupError, setStartupError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [signupMessage, setSignupMessage] = useState('안녕하세요!');
   const [userLocation, setUserLocation] = useState(null);
   const [navigationTracking, setNavigationTracking] = useState(false);
   const [battery, setBattery] = useState(null);
@@ -1163,13 +1162,18 @@ function App() {
   const [targetPlace, setTargetPlace] = useState(null);
   const [pendingSearch, setPendingSearch] = useState('');
   const [settings, setSettings] = useState(() => {
-    try { return { voiceEnabled: localStorage.getItem('voicemap_voice_enabled') !== 'false', autoListen: localStorage.getItem('voicemap_auto_listen') !== 'false' }; }
-    catch { return { voiceEnabled: true, autoListen: true }; }
+    return {
+      voiceEnabled: getStorageItem('voicemap_voice_enabled', 'true') !== 'false',
+      notificationsEnabled: getStorageItem('voicemap_notifications_enabled', 'true') !== 'false',
+      periodicCheckIn: getStorageItem('voicemap_periodic_checkin', 'false') === 'true',
+    };
   });
-  const [locationSharing, setLocationSharing] = useState(() => localStorage.getItem('voicemap_location_share') !== 'false');
+  const [locationSharing, setLocationSharing] = useState(() => getStorageItem('voicemap_location_share', 'true') !== 'false');
   const sidebarRef = useRef(null);
+  const locationRequestRef = useRef(0);
+  const guestIdRef = useRef(identity.guestId || null);
   const sessionIdRef = useRef(`sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
-  const portal = usePortalState('signupScreen');
+  const portal = usePortalState(initialScreen);
   const speech = useVoiceSpeech();
   const scan = useAccessibilityScan(speech.speak);
   const unread = notifications.filter((item) => !item.read).length;
@@ -1180,17 +1184,49 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const token = localStorage.getItem('voicemap_token');
-    if (!token) return;
     let active = true;
-    api.me().then((result) => {
-      if (!active) return;
-      setUser(result.user);
-      setAuthenticated(true);
-      portal.reset(requestedScreen);
-    }).catch(() => {
-      localStorage.removeItem('voicemap_token');
-    });
+    const restoreIdentity = async () => {
+      let storedIdentity = readStoredIdentity();
+      const token = getStorageItem('voicemap_token');
+      if (token) {
+        try {
+          const result = await api.me();
+          if (!active) return;
+          storedIdentity = {
+            name: result.user.name || storedIdentity.name,
+            email: storedIdentity.email || result.user.email || '',
+            guestId: storedIdentity.guestId,
+          };
+          setIdentity(storedIdentity);
+          setUser({ ...result.user, ...storedIdentity });
+          setAuthenticated(true);
+          portal.reset(requestedScreen);
+          return;
+        } catch (error) {
+          if (!active) return;
+          console.warn('저장된 로그인을 복원하지 못했습니다. 방문자 세션을 다시 시작합니다.', error);
+          removeStorageItem('voicemap_token');
+        }
+      }
+      if (!active || !storedIdentity.name) return;
+      try {
+        const guestId = storedIdentity.guestId || guestIdRef.current || createGuestId();
+        guestIdRef.current = guestId;
+        setStorageItem('voicemap_guest_id', guestId);
+        const result = await api.guest({
+          name: storedIdentity.name,
+          email: storedIdentity.email || undefined,
+          guestId,
+        });
+        if (active) await authenticate(result, { ...storedIdentity, guestId }, false);
+      } catch (error) {
+        if (!active) return;
+        console.error('방문자 세션을 복원하지 못했습니다.', error);
+        setStartupError(error.message);
+        portal.reset('signupScreen');
+      }
+    };
+    restoreIdentity();
     return () => { active = false; };
   }, []);
 
@@ -1219,20 +1255,25 @@ function App() {
 
   const refreshNotifications = useCallback(async () => {
     if (!authenticated) return;
+    if (!settings.notificationsEnabled) {
+      setNotifications([]);
+      return;
+    }
     try { const data = await api.notifications(); setNotifications(data.notifications || []); }
     catch (error) { console.error('알림을 불러오지 못했습니다.', error); }
-  }, [authenticated]);
+  }, [authenticated, settings.notificationsEnabled]);
   useEffect(() => { refreshNotifications(); }, [refreshNotifications]);
   useInterval(() => {
     if (authenticated && locationSharing && userLocation) api.shareLocation({ ...userLocation, battery }).catch((error) => console.error('위치 공유에 실패했습니다.', error));
-    if (authenticated) refreshNotifications();
+    if (authenticated && settings.notificationsEnabled) refreshNotifications();
   }, authenticated ? 30000 : null);
 
   useEffect(() => {
-    localStorage.setItem('voicemap_voice_enabled', String(settings.voiceEnabled));
-    localStorage.setItem('voicemap_auto_listen', String(settings.autoListen));
+    setStorageItem('voicemap_voice_enabled', String(settings.voiceEnabled));
+    setStorageItem('voicemap_notifications_enabled', String(settings.notificationsEnabled));
+    setStorageItem('voicemap_periodic_checkin', String(settings.periodicCheckIn));
   }, [settings]);
-  useEffect(() => { localStorage.setItem('voicemap_location_share', String(locationSharing)); }, [locationSharing]);
+  useEffect(() => { setStorageItem('voicemap_location_share', String(locationSharing)); }, [locationSharing]);
 
   useEffect(() => () => scan.stop(), [portal.screen, sidebarOpen]);
 
@@ -1248,14 +1289,29 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [portal.screen, scan.start]);
 
-  async function authenticate(result) {
-    localStorage.setItem('voicemap_token', result.token);
-    localStorage.setItem('voicemap_last_email', result.user.email);
-    localStorage.setItem('voicemap_last_name', result.user.name);
-    setUser(result.user);
+  async function authenticate(result, enteredIdentity = {}, greet = true) {
+    const storedIdentity = readStoredIdentity();
+    const nextIdentity = {
+      name: result.user.name || enteredIdentity.name || storedIdentity.name,
+      email: enteredIdentity.email ?? result.user.email ?? storedIdentity.email,
+      guestId: result.guestId || enteredIdentity.guestId || storedIdentity.guestId,
+    };
+    guestIdRef.current = nextIdentity.guestId || null;
+    const storageSaved = [
+      setStorageItem('voicemap_token', result.token),
+      setStorageItem('voicemap_last_name', nextIdentity.name),
+      setStorageItem('voicemap_last_email', nextIdentity.email),
+      setStorageItem('voicemap_guest_id', nextIdentity.guestId),
+    ].every(Boolean);
+    setStartupError(storageSaved ? '' : '이 기기에 로그인 정보를 저장하지 못했습니다. 다시 방문하면 이름을 입력해야 할 수 있습니다.');
+    setIdentity(nextIdentity);
+    setUser({ ...result.user, ...nextIdentity, isGuest: Boolean(result.user.isGuest) });
     setAuthenticated(true);
     portal.reset(requestedScreen);
-    await speakFallback('greeting', { userName: result.user.name }, `${result.user.name}님, 환영합니다! 가고 싶은 곳을 말씀해주세요.`).then(speech.speak);
+    if (greet && hasStarted) {
+      if (!storageSaved) await speech.speak('이 기기에 로그인 정보를 저장하지 못했습니다. 다시 방문하면 이름을 입력해야 할 수 있습니다.');
+      await speech.speak(`${nextIdentity.name}님, 환영합니다! 가고 싶은 곳을 말씀해주세요.`);
+    }
   }
 
   function navigate(name) {
@@ -1267,7 +1323,8 @@ function App() {
     }
     const screens = {
       home: 'homeScreen', map: 'mapScreen', family: 'familyScreen', community: 'communityScreen',
-      subscribe: 'subscribeScreen', settings: 'settingsScreen', donate: 'donateScreen',
+      subscribe: 'subscribeScreen', settings: 'settingsScreen',
+      // donate: 'donateScreen',
       profile: 'profileScreen', donateHistory: 'donationHistoryScreen', guardian: 'guardianScreen', about: 'aboutScreen',
     };
     const next = screens[name] || name;
@@ -1293,7 +1350,7 @@ function App() {
     if (/커뮤니티|게시판|게시글|소통/.test(text)) { navigate('community'); return; }
     if (/가족|보호자/.test(text)) { navigate('family'); return; }
     if (/설정/.test(text)) { navigate('settings'); return; }
-    if (/후원/.test(text)) { navigate('donate'); return; }
+    if (/후원/.test(text)) { speech.speak('현재 후원 기능은 제공하지 않습니다.'); return; }
     if (/지도|열어|맵/.test(text)) { navigate('map'); return; }
     if (/홈|뒤로|돌아/.test(text)) { portal.goBack(); return; }
     if (/취소|그만|종료/.test(text)) {
@@ -1337,15 +1394,51 @@ function App() {
     await processVoice(text);
   }
 
+  async function requestHelp() {
+    await speech.speak('무엇을 도와드릴까요?');
+    if (!speech.recognitionSupported) {
+      speech.announceUnsupported();
+      return;
+    }
+    const heard = await speech.listen();
+    if (heard) await processVoice(heard);
+  }
+
+  function toggleLocationSharing(enabled) {
+    const requestId = ++locationRequestRef.current;
+    if (!enabled) {
+      setLocationSharing(false);
+      return;
+    }
+    if (!navigator.geolocation) {
+      speech.speak('이 브라우저에서는 위치 정보를 사용할 수 없습니다.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        if (requestId !== locationRequestRef.current) return;
+        setUserLocation({ lat: position.coords.latitude, lng: position.coords.longitude });
+        setLocationSharing(true);
+        speech.speak('위치 공유를 켰습니다.');
+      },
+      (error) => {
+        if (requestId !== locationRequestRef.current) return;
+        setLocationSharing(false);
+        speech.speak(error.code === 1 ? '위치 권한을 허용해야 위치 공유를 켤 수 있습니다.' : '현재 위치를 가져오지 못해 위치 공유를 켜지 못했습니다.');
+      },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 },
+    );
+  }
+
   useInterval(async () => {
-    if (!authenticated || speech.listening || speech.speaking || !settings.autoListen || (portal.screen !== 'homeScreen' && portal.screen !== 'mapScreen')) return;
+    if (!authenticated || speech.listening || speech.speaking || !settings.periodicCheckIn || (portal.screen !== 'homeScreen' && portal.screen !== 'mapScreen')) return;
     if (portal.screen === 'mapScreen' && document.querySelector('.nav-panel.visible')) return;
     const activeScreen = portal.screen === 'mapScreen' ? '지도' : '홈';
     const prompt = await speakFallback('checkin', { userName: user.name, screen: activeScreen }, `${user.name}님, 필요한 것이 있으시면 말씀해주세요.`);
     await speech.speak(prompt);
     const heard = await speech.listen();
     if (heard) await processVoice(heard);
-  }, authenticated ? 50000 : null);
+  }, authenticated && settings.periodicCheckIn ? 50000 : null);
 
   async function sendSOS() {
     try {
@@ -1375,15 +1468,38 @@ function App() {
   }
 
   async function logout() {
+    locationRequestRef.current += 1;
+    guestIdRef.current = null;
     speech.cancel();
     try { await api.logout(); } catch (error) { console.warn('서버 로그아웃 요청을 완료하지 못했습니다.', error); }
     try { await api.resetChat(sessionIdRef.current); } catch { /* The session can expire independently. */ }
-    localStorage.removeItem('voicemap_token');
+    removeStorageItem('voicemap_token');
+    removeStorageItem('voicemap_last_name');
+    removeStorageItem('voicemap_last_email');
+    removeStorageItem('voicemap_guest_id');
     setAuthenticated(false);
+    setIdentity({ name: '', email: '', guestId: '' });
+    setStartupError('');
     setUser({ id: null, name: '', email: '' });
     setUserLocation(null);
+    setNotifications([]);
     portal.reset('signupScreen');
     sessionIdRef.current = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function startVoiceMap() {
+    speech.unlock();
+    setHasStarted(true);
+    const firstSpeech = speech.speak(SAFETY_NOTICE);
+    firstSpeech.then(async () => {
+      if (!speech.recognitionSupported) await speech.announceUnsupported();
+      if (startupError) await speech.speak(startupError);
+      if (authenticated) await speech.speak(`${user.name}님, VoiceMap을 시작합니다.`);
+      else if (portal.screen === 'signupScreen') {
+        const prompt = await speakFallback('signup_welcome', {}, '안녕하세요. 먼저 이름을 입력해주세요.');
+        await speech.speak(prompt);
+      }
+    });
   }
 
   const startScan = useCallback((container, intro) => {
@@ -1397,18 +1513,38 @@ function App() {
   return (
     <>
       {authenticated && <Sidebar open={sidebarOpen} user={user} unread={unread} onClose={() => setSidebarOpen(false)} onNavigate={navigate} scanRef={sidebarRef} scanning={scan.scanning} onScan={() => startScan(sidebarRef.current, '메뉴 화면입니다.')} />}
-      {!authenticated && portal.screen === 'signupScreen' && <SignupScreen onAuthenticated={authenticate} onGuardian={() => navigate('guardian')} speech={speech} onMessage={setSignupMessage} />}
-      {authenticated && portal.screen === 'homeScreen' && <HomePage user={user} onNavigate={navigate} onVoice={homeVoice} onSOS={sendSOS} voice={speech} donationAmount={donationTotal} onDonation={() => navigate('donateHistory')} onScan={scanCurrent} />}
-      {authenticated && portal.screen === 'mapScreen' && <MapPage key="map" onBack={portal.goBack} onScan={scanCurrent} scanning={scan.scanning} location={userLocation} onLocationUpdate={setUserLocation} onNavigationState={setNavigationTracking} onNotify={notifyLocation} onSaveRoute={saveRoute} onSavePlace={savePlace} onMessage={(message) => { if (settings.voiceEnabled) speech.speak(message); }} speech={speech} voice={speech} target={targetPlace} clearTarget={() => setTargetPlace(null)} initialQuery={pendingSearch} clearPendingSearch={() => setPendingSearch('')} />}
+      {!authenticated && portal.screen === 'signupScreen' && <SignupScreen identity={identity} onAuthenticated={authenticate} onGuardian={() => navigate('guardian')} speech={speech} startupError={startupError} />}
+      {authenticated && portal.screen === 'homeScreen' && <HomePage user={user} onNavigate={navigate} onVoice={homeVoice} onHelp={requestHelp} onSOS={sendSOS} voice={speech} startupError={startupError} donationAmount={donationTotal} onDonation={() => navigate('donateHistory')} onScan={scanCurrent} />}
+      {authenticated && portal.screen === 'mapScreen' && <MapPage key="map" onBack={portal.goBack} onScan={scanCurrent} scanning={scan.scanning} location={userLocation} onLocationUpdate={setUserLocation} onNavigationState={setNavigationTracking} onNotify={notifyLocation} onSaveRoute={saveRoute} onSavePlace={savePlace} onMessage={(message) => { if (settings.voiceEnabled) speech.speak(message); }} onHelp={requestHelp} speech={speech} voice={speech} target={targetPlace} clearTarget={() => setTargetPlace(null)} initialQuery={pendingSearch} clearPendingSearch={() => setPendingSearch('')} />}
       {authenticated && portal.screen === 'familyScreen' && <FamilyPage user={user} location={userLocation} battery={battery} notifications={notifications} onNotifications={refreshNotifications} onShareLocation={() => setLocationSharing((value) => !value)} onSOS={sendSOS} {...sharedProps} speech={speech} />}
-      {authenticated && portal.screen === 'profileScreen' && <ProfilePage user={user} onUpdate={(next) => { setUser(next); localStorage.setItem('voicemap_last_name', next.name); localStorage.setItem('voicemap_last_email', next.email); }} {...sharedProps} speech={speech} onNavigate={navigate} onSetTarget={setTargetPlace} />}
-      {authenticated && portal.screen === 'settingsScreen' && <SettingsPage {...sharedProps} settings={settings} setSettings={setSettings} onLogout={logout} locationSharing={locationSharing} onLocationSharing={setLocationSharing} />}
+      {authenticated && portal.screen === 'profileScreen' && <ProfilePage user={user} onUpdate={(next) => {
+        const nextIdentity = { ...identity, name: next.name, email: next.email || '' };
+        setUser({ ...next, isGuest: user.isGuest });
+        setIdentity(nextIdentity);
+        setStorageItem('voicemap_last_name', next.name);
+        setStorageItem('voicemap_last_email', next.email || '');
+      }} {...sharedProps} speech={speech} onNavigate={navigate} onSetTarget={setTargetPlace} />}
+      {authenticated && portal.screen === 'settingsScreen' && <SettingsPage {...sharedProps} settings={settings} setSettings={setSettings} onLogout={logout} locationSharing={locationSharing} onLocationSharing={toggleLocationSharing} />}
       {authenticated && portal.screen === 'communityScreen' && <CommunityPage user={user} {...sharedProps} speech={speech} onMessage={(message) => speech.speak(message)} />}
       {authenticated && portal.screen === 'subscribeScreen' && <SubscribePage {...sharedProps} speech={speech} />}
-      {authenticated && portal.screen === 'donateScreen' && <DonatePage {...sharedProps} speech={speech} />}
+      {/* <DonatePage {...sharedProps} speech={speech} /> */}
       {authenticated && portal.screen === 'donationHistoryScreen' && <DonationHistoryPage {...sharedProps} speech={speech} />}
       {portal.screen === 'guardianScreen' && <GuardianPage onBack={() => { if (authenticated) portal.goBack(); else portal.reset('signupScreen'); }} speech={speech} onCommunity={() => navigate('community')} />}
       {authenticated && portal.screen === 'aboutScreen' && <AboutPage onBack={portal.goBack} />}
+      {!hasStarted && (
+        <div className="start-overlay" role="dialog" aria-modal="true" aria-labelledby="startOverlayTitle">
+          <div className="start-overlay-content">
+            <h1 id="startOverlayTitle">VoiceMap</h1>
+            <p>{SAFETY_NOTICE}<br />음성 안내를 시작하려면 아래 버튼을 눌러주세요.</p>
+            <button type="button" className="start-button" aria-label="VoiceMap 시작하기. 두 번 탭하세요" onClick={startVoiceMap} onKeyDown={(event) => {
+              if (event.key === 'Tab') {
+                event.preventDefault();
+                event.currentTarget.focus();
+              }
+            }} autoFocus>시작하기</button>
+          </div>
+        </div>
+      )}
     </>
   );
 }

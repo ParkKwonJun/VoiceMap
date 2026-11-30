@@ -6,6 +6,7 @@ export function createAuthRouter({ db, authUser, authLimiter }) {
   const controller = createAuthController({ db });
 
   router.post('/signup', authLimiter, controller.signup);
+  router.post('/guest', authLimiter, controller.guest);
   router.post('/login', authLimiter, controller.login);
   router.get('/me', controller.me);
   router.post('/logout', controller.logout);

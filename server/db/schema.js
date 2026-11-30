@@ -3,8 +3,9 @@ export function initializeSchema(db) {
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
-      email TEXT UNIQUE NOT NULL,
-      password TEXT NOT NULL,
+      email TEXT UNIQUE,
+      password TEXT,
+      guest_id TEXT,
       created_at TEXT DEFAULT (datetime('now'))
     );
     CREATE TABLE IF NOT EXISTS sessions (
@@ -90,4 +91,31 @@ export function initializeSchema(db) {
       FOREIGN KEY (user_id) REFERENCES users(id)
     );
   `);
+
+  const userColumns = db.prepare('PRAGMA table_info(users)').all();
+  const emailColumn = userColumns.find((column) => column.name === 'email');
+  const passwordColumn = userColumns.find((column) => column.name === 'password');
+  const hasGuestId = userColumns.some((column) => column.name === 'guest_id');
+  if (!hasGuestId || emailColumn?.notnull || passwordColumn?.notnull) {
+    const guestIdValue = hasGuestId ? 'guest_id' : 'NULL';
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      BEGIN TRANSACTION;
+      CREATE TABLE users_passwordless (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        email TEXT UNIQUE,
+        password TEXT,
+        guest_id TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      INSERT INTO users_passwordless (id, name, email, password, guest_id, created_at)
+      SELECT id, name, email, password, ${guestIdValue}, created_at FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_passwordless RENAME TO users;
+      COMMIT;
+      PRAGMA foreign_keys = ON;
+    `);
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_guest_id ON users (guest_id)');
 }

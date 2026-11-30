@@ -31,6 +31,42 @@ export function createAuthController({ db }) {
       res.json({ token, user: { id: result.lastInsertRowid, name, email } });
     },
 
+    guest(req, res) {
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const emailInput = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+      const email = emailInput || null;
+      const requestedGuestId = req.body?.guestId;
+      if (name.length < 2 || name.length > 50) {
+        return res.status(400).json({ error: '이름은 2자 이상 50자 이하여야 합니다.' });
+      }
+      if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+        return res.status(400).json({ error: '올바른 이메일 형식을 입력해주세요.' });
+      }
+      if (requestedGuestId != null && (typeof requestedGuestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedGuestId))) {
+        return res.status(400).json({ error: '방문자 정보를 확인할 수 없습니다.' });
+      }
+
+      const guestId = requestedGuestId || uuidv4();
+      const existingGuest = db.prepare('SELECT id, email FROM users WHERE guest_id = ?').get(guestId);
+      if (email) {
+        const duplicate = db.prepare('SELECT id FROM users WHERE email = ? AND (guest_id IS NULL OR guest_id != ?)').get(email, guestId);
+        if (duplicate) return res.status(409).json({ error: '이미 사용 중인 이메일입니다. 이메일 없이 계속하거나 다른 이메일을 입력해주세요.' });
+      }
+
+      let userId;
+      if (existingGuest) {
+        db.prepare('UPDATE users SET name = ?, email = COALESCE(?, email) WHERE id = ?').run(name, email, existingGuest.id);
+        userId = existingGuest.id;
+      } else {
+        const result = db.prepare('INSERT INTO users (name, email, password, guest_id) VALUES (?, ?, NULL, ?)').run(name, email, guestId);
+        userId = result.lastInsertRowid;
+      }
+      const token = uuidv4();
+      db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)').run(token, userId);
+      const user = db.prepare('SELECT id, name, email, guest_id IS NOT NULL AS isGuest FROM users WHERE id = ?').get(userId);
+      res.json({ token, guestId, user });
+    },
+
     login(req, res) {
       const { email, password } = req.body;
       if (!email || !password) {
@@ -38,7 +74,7 @@ export function createAuthController({ db }) {
       }
 
       const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
-      if (!user || !bcrypt.compareSync(password, user.password)) {
+      if (!user?.password || !bcrypt.compareSync(password, user.password)) {
         return res.status(401).json({ error: '이메일 또는 비밀번호가 올바르지 않습니다.' });
       }
 
@@ -52,7 +88,7 @@ export function createAuthController({ db }) {
       if (!token) return res.status(401).json({ error: '인증이 필요합니다.' });
 
       const session = db.prepare(`
-        SELECT u.id, u.name, u.email FROM sessions s
+        SELECT u.id, u.name, u.email, u.guest_id IS NOT NULL AS isGuest FROM sessions s
         JOIN users u ON s.user_id = u.id
         WHERE s.token = ?
       `).get(token);

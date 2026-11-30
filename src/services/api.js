@@ -1,7 +1,9 @@
+import { getStorageItem } from '../utils/storage.js';
+
 async function request(path, options) {
     const config = options || {};
     const headers = { ...(config.headers || {}) };
-    const token = localStorage.getItem('voicemap_token');
+    const token = getStorageItem('voicemap_token');
     if (token) headers.Authorization = `Bearer ${token}`;
     if (config.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
     const response = await fetch(path, { ...config, headers });
@@ -14,6 +16,7 @@ const api = {
     request,
     health: () => request('/api/health'),
     signup: (body) => request('/api/signup', { method: 'POST', body: JSON.stringify(body) }),
+    guest: (body) => request('/api/guest', { method: 'POST', body: JSON.stringify(body) }),
     login: (body) => request('/api/login', { method: 'POST', body: JSON.stringify(body) }),
     me: () => request('/api/me'),
     logout: () => request('/api/logout', { method: 'POST' }),
