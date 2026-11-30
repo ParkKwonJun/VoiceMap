@@ -1,5 +1,4 @@
-(function () {
-  async function request(path, options) {
+async function request(path, options) {
     const config = options || {};
     const headers = { ...(config.headers || {}) };
     const token = localStorage.getItem('voicemap_token');
@@ -11,7 +10,7 @@
     return data;
   }
 
-  window.VoiceMapApi = {
+const api = {
     request,
     signup: (body) => request('/api/signup', { method: 'POST', body: JSON.stringify(body) }),
     login: (body) => request('/api/login', { method: 'POST', body: JSON.stringify(body) }),
@@ -44,5 +43,6 @@
     chat: (body) => request('/api/chat', { method: 'POST', body: JSON.stringify(body) }),
     speak: (body) => request('/api/speak', { method: 'POST', body: JSON.stringify(body) }),
     resetChat: (sessionId) => request('/api/reset', { method: 'POST', body: JSON.stringify({ sessionId }) }),
-  };
-})();
+};
+
+export default api;

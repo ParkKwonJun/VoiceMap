@@ -1,11 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import api from './services/api.js';
-import * as mapTools from './services/map.js';
 import useVoiceSpeech from './hooks/useSpeech.js';
 import useAccessibilityScan from './hooks/useAccessibilityScan.js';
-
-const api = window.VoiceMapApi;
-const mapTools = window.VoiceMapMap;
+import * as mapTools from './services/map.js';
 const DONATIONS = [
   { date: '2026.11.15', org: '시각장애인 복지관', purpose: '점자블록 보수 지원', amount: 500000 },
   { date: '2026.10.20', org: '안내견 양성 기관', purpose: '안내견 훈련 지원', amount: 400000 },
@@ -1012,8 +1009,8 @@ function App() {
   const sidebarRef = useRef(null);
   const sessionIdRef = useRef(`sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
   const portal = usePortalState('signupScreen');
-  const speech = window.useVoiceSpeech();
-  const scan = window.useAccessibilityScan(speech.speak);
+  const speech = useVoiceSpeech();
+  const scan = useAccessibilityScan(speech.speak);
   const unread = notifications.filter((item) => !item.read).length;
   const donationTotal = DONATIONS.reduce((sum, donation) => sum + donation.amount, 0);
 

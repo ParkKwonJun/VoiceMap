@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs';
+import { readFileSync, existsSync } from 'fs';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -38,10 +38,9 @@ app.use(cors());
 app.use(express.json({ limit: '1mb' }));
 app.get('/map.html', (req, res) => res.redirect('/?screen=map'));
 app.get('/preview.html', (req, res) => res.sendFile(path.join(PROJECT_ROOT, 'preview.html')));
-app.get('/', (req, res) => res.sendFile(path.join(PROJECT_ROOT, 'index.html')));
-app.get('/index.html', (req, res) => res.sendFile(path.join(PROJECT_ROOT, 'index.html')));
 app.use('/css', express.static(path.join(PROJECT_ROOT, 'css')));
 app.use('/src', express.static(path.join(PROJECT_ROOT, 'src')));
+app.use(express.static(path.join(PROJECT_ROOT, 'dist')));
 
 // ===== DB 초기화 =====
 const db = await Database.open(path.join(PROJECT_ROOT, 'voicemap.db'));
@@ -599,7 +598,12 @@ app.post('/api/reset', (req, res) => {
 });
 
 app.get('*', (req, res) => {
-  res.sendFile(path.join(PROJECT_ROOT, 'index.html'));
+  const distIndex = path.join(PROJECT_ROOT, 'dist', 'index.html');
+  if (existsSync(distIndex)) {
+    res.sendFile(distIndex);
+  } else {
+    res.sendFile(path.join(PROJECT_ROOT, 'index.html'));
+  }
 });
 
 export { app };

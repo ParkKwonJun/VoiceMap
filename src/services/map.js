@@ -1,5 +1,4 @@
-(function () {
-  const NEARBY = {
+const NEARBY = {
     '편의점': 'convenience store', '카페': 'cafe', '커피': 'cafe', '약국': 'pharmacy',
     '병원': 'hospital', '화장실': 'toilet', '은행': 'bank', '주유소': 'gas station',
     '음식점': 'restaurant', '식당': 'restaurant', '마트': 'supermarket', '슈퍼': 'supermarket',
@@ -124,5 +123,4 @@
     return `${name || '앞으로'} 방향으로 직진하세요.${distanceText}`;
   }
 
-  window.VoiceMapMap = { correctSpeech, distance, formatDistance, formatTime, searchPlaces, getRoute, instructionFor };
-})();
+export { NEARBY, CORRECTIONS, correctSpeech, distance, formatDistance, formatTime, fixWithHistory, saveSearch, searchPlaces, getRoute, instructionFor };
